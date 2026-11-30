@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
+	"github.com/NicoTF/instantmsg-mcp/internal/dbtest"
 )
 
 func TestTokenStore(t *testing.T) {
@@ -18,6 +19,8 @@ func TestTokenStore(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set MSGMCP_TEST_DATABASE_URL to run the token store integration test")
 	}
+
+	dbtest.Lock(t, dsn)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
