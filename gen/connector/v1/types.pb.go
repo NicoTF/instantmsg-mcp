@@ -598,6 +598,145 @@ func (x *Chat) GetArchived() bool {
 	return false
 }
 
+// Contact is a normalized participant of a chat.
+type Contact struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Opaque contact identifier in the form <connector>:<account>:<native id>.
+	Id            string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	AccountId     string `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	DisplayName   string `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	Phone         string `protobuf:"bytes,4,opt,name=phone,proto3" json:"phone,omitempty"`
+	Username      string `protobuf:"bytes,5,opt,name=username,proto3" json:"username,omitempty"`
+	IsSaved       bool   `protobuf:"varint,6,opt,name=is_saved,json=isSaved,proto3" json:"is_saved,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Contact) Reset() {
+	*x = Contact{}
+	mi := &file_connector_v1_types_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Contact) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Contact) ProtoMessage() {}
+
+func (x *Contact) ProtoReflect() protoreflect.Message {
+	mi := &file_connector_v1_types_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Contact.ProtoReflect.Descriptor instead.
+func (*Contact) Descriptor() ([]byte, []int) {
+	return file_connector_v1_types_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *Contact) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Contact) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *Contact) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *Contact) GetPhone() string {
+	if x != nil {
+		return x.Phone
+	}
+	return ""
+}
+
+func (x *Contact) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *Contact) GetIsSaved() bool {
+	if x != nil {
+		return x.IsSaved
+	}
+	return false
+}
+
+// ChatDetails carries a chat together with its participant list.
+type ChatDetails struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Chat          *Chat                  `protobuf:"bytes,1,opt,name=chat,proto3" json:"chat,omitempty"`
+	Participants  []*Contact             `protobuf:"bytes,2,rep,name=participants,proto3" json:"participants,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChatDetails) Reset() {
+	*x = ChatDetails{}
+	mi := &file_connector_v1_types_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChatDetails) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChatDetails) ProtoMessage() {}
+
+func (x *ChatDetails) ProtoReflect() protoreflect.Message {
+	mi := &file_connector_v1_types_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChatDetails.ProtoReflect.Descriptor instead.
+func (*ChatDetails) Descriptor() ([]byte, []int) {
+	return file_connector_v1_types_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ChatDetails) GetChat() *Chat {
+	if x != nil {
+		return x.Chat
+	}
+	return nil
+}
+
+func (x *ChatDetails) GetParticipants() []*Contact {
+	if x != nil {
+		return x.Participants
+	}
+	return nil
+}
+
 // MediaRef points at media attached to a message. Media bytes are downloaded
 // lazily through DownloadMedia; the reference is opaque to clients.
 type MediaRef struct {
@@ -614,7 +753,7 @@ type MediaRef struct {
 
 func (x *MediaRef) Reset() {
 	*x = MediaRef{}
-	mi := &file_connector_v1_types_proto_msgTypes[3]
+	mi := &file_connector_v1_types_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -626,7 +765,7 @@ func (x *MediaRef) String() string {
 func (*MediaRef) ProtoMessage() {}
 
 func (x *MediaRef) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_types_proto_msgTypes[3]
+	mi := &file_connector_v1_types_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -639,7 +778,7 @@ func (x *MediaRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MediaRef.ProtoReflect.Descriptor instead.
 func (*MediaRef) Descriptor() ([]byte, []int) {
-	return file_connector_v1_types_proto_rawDescGZIP(), []int{3}
+	return file_connector_v1_types_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *MediaRef) GetMediaId() string {
@@ -707,7 +846,7 @@ type Message struct {
 
 func (x *Message) Reset() {
 	*x = Message{}
-	mi := &file_connector_v1_types_proto_msgTypes[4]
+	mi := &file_connector_v1_types_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -719,7 +858,7 @@ func (x *Message) String() string {
 func (*Message) ProtoMessage() {}
 
 func (x *Message) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_types_proto_msgTypes[4]
+	mi := &file_connector_v1_types_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -732,7 +871,7 @@ func (x *Message) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Message.ProtoReflect.Descriptor instead.
 func (*Message) Descriptor() ([]byte, []int) {
-	return file_connector_v1_types_proto_rawDescGZIP(), []int{4}
+	return file_connector_v1_types_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Message) GetId() string {
@@ -831,7 +970,7 @@ type SendResult struct {
 
 func (x *SendResult) Reset() {
 	*x = SendResult{}
-	mi := &file_connector_v1_types_proto_msgTypes[5]
+	mi := &file_connector_v1_types_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -843,7 +982,7 @@ func (x *SendResult) String() string {
 func (*SendResult) ProtoMessage() {}
 
 func (x *SendResult) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_types_proto_msgTypes[5]
+	mi := &file_connector_v1_types_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -856,7 +995,7 @@ func (x *SendResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendResult.ProtoReflect.Descriptor instead.
 func (*SendResult) Descriptor() ([]byte, []int) {
-	return file_connector_v1_types_proto_rawDescGZIP(), []int{5}
+	return file_connector_v1_types_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SendResult) GetMessageId() string {
@@ -890,7 +1029,7 @@ type Ack struct {
 
 func (x *Ack) Reset() {
 	*x = Ack{}
-	mi := &file_connector_v1_types_proto_msgTypes[6]
+	mi := &file_connector_v1_types_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -902,7 +1041,7 @@ func (x *Ack) String() string {
 func (*Ack) ProtoMessage() {}
 
 func (x *Ack) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_types_proto_msgTypes[6]
+	mi := &file_connector_v1_types_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -915,7 +1054,7 @@ func (x *Ack) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ack.ProtoReflect.Descriptor instead.
 func (*Ack) Descriptor() ([]byte, []int) {
-	return file_connector_v1_types_proto_rawDescGZIP(), []int{6}
+	return file_connector_v1_types_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Ack) GetAcknowledgedAt() *timestamppb.Timestamp {
@@ -957,7 +1096,18 @@ const file_connector_v1_types_proto_rawDesc = "" +
 	"\x06unread\x18\x05 \x01(\x05R\x06unread\x12B\n" +
 	"\x0flast_message_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\rlastMessageAt\x12\x14\n" +
 	"\x05muted\x18\a \x01(\bR\x05muted\x12\x1a\n" +
-	"\barchived\x18\b \x01(\bR\barchived\"\xb6\x01\n" +
+	"\barchived\x18\b \x01(\bR\barchived\"\xa8\x01\n" +
+	"\aContact\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12!\n" +
+	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12\x14\n" +
+	"\x05phone\x18\x04 \x01(\tR\x05phone\x12\x1a\n" +
+	"\busername\x18\x05 \x01(\tR\busername\x12\x19\n" +
+	"\bis_saved\x18\x06 \x01(\bR\aisSaved\"p\n" +
+	"\vChatDetails\x12&\n" +
+	"\x04chat\x18\x01 \x01(\v2\x12.connector.v1.ChatR\x04chat\x129\n" +
+	"\fparticipants\x18\x02 \x03(\v2\x15.connector.v1.ContactR\fparticipants\"\xb6\x01\n" +
 	"\bMediaRef\x12\x19\n" +
 	"\bmedia_id\x18\x01 \x01(\tR\amediaId\x12\x17\n" +
 	"\achat_id\x18\x02 \x01(\tR\x06chatId\x12\x1d\n" +
@@ -1039,7 +1189,7 @@ func file_connector_v1_types_proto_rawDescGZIP() []byte {
 }
 
 var file_connector_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_connector_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_connector_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_connector_v1_types_proto_goTypes = []any{
 	(AccountStatus)(0),            // 0: connector.v1.AccountStatus
 	(ChatKind)(0),                 // 1: connector.v1.ChatKind
@@ -1049,30 +1199,34 @@ var file_connector_v1_types_proto_goTypes = []any{
 	(*Capabilities)(nil),          // 5: connector.v1.Capabilities
 	(*AccountInfo)(nil),           // 6: connector.v1.AccountInfo
 	(*Chat)(nil),                  // 7: connector.v1.Chat
-	(*MediaRef)(nil),              // 8: connector.v1.MediaRef
-	(*Message)(nil),               // 9: connector.v1.Message
-	(*SendResult)(nil),            // 10: connector.v1.SendResult
-	(*Ack)(nil),                   // 11: connector.v1.Ack
-	(*timestamppb.Timestamp)(nil), // 12: google.protobuf.Timestamp
+	(*Contact)(nil),               // 8: connector.v1.Contact
+	(*ChatDetails)(nil),           // 9: connector.v1.ChatDetails
+	(*MediaRef)(nil),              // 10: connector.v1.MediaRef
+	(*Message)(nil),               // 11: connector.v1.Message
+	(*SendResult)(nil),            // 12: connector.v1.SendResult
+	(*Ack)(nil),                   // 13: connector.v1.Ack
+	(*timestamppb.Timestamp)(nil), // 14: google.protobuf.Timestamp
 }
 var file_connector_v1_types_proto_depIdxs = []int32{
 	4,  // 0: connector.v1.Capabilities.formatting:type_name -> connector.v1.Formatting
 	0,  // 1: connector.v1.AccountInfo.status:type_name -> connector.v1.AccountStatus
 	5,  // 2: connector.v1.AccountInfo.capabilities:type_name -> connector.v1.Capabilities
 	1,  // 3: connector.v1.Chat.kind:type_name -> connector.v1.ChatKind
-	12, // 4: connector.v1.Chat.last_message_at:type_name -> google.protobuf.Timestamp
-	12, // 5: connector.v1.Message.timestamp:type_name -> google.protobuf.Timestamp
-	2,  // 6: connector.v1.Message.direction:type_name -> connector.v1.Direction
-	3,  // 7: connector.v1.Message.kind:type_name -> connector.v1.MessageKind
-	8,  // 8: connector.v1.Message.media_ref:type_name -> connector.v1.MediaRef
-	12, // 9: connector.v1.Message.edited_at:type_name -> google.protobuf.Timestamp
-	12, // 10: connector.v1.SendResult.timestamp:type_name -> google.protobuf.Timestamp
-	12, // 11: connector.v1.Ack.acknowledged_at:type_name -> google.protobuf.Timestamp
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	14, // 4: connector.v1.Chat.last_message_at:type_name -> google.protobuf.Timestamp
+	7,  // 5: connector.v1.ChatDetails.chat:type_name -> connector.v1.Chat
+	8,  // 6: connector.v1.ChatDetails.participants:type_name -> connector.v1.Contact
+	14, // 7: connector.v1.Message.timestamp:type_name -> google.protobuf.Timestamp
+	2,  // 8: connector.v1.Message.direction:type_name -> connector.v1.Direction
+	3,  // 9: connector.v1.Message.kind:type_name -> connector.v1.MessageKind
+	10, // 10: connector.v1.Message.media_ref:type_name -> connector.v1.MediaRef
+	14, // 11: connector.v1.Message.edited_at:type_name -> google.protobuf.Timestamp
+	14, // 12: connector.v1.SendResult.timestamp:type_name -> google.protobuf.Timestamp
+	14, // 13: connector.v1.Ack.acknowledged_at:type_name -> google.protobuf.Timestamp
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_connector_v1_types_proto_init() }
@@ -1086,7 +1240,7 @@ func file_connector_v1_types_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_connector_v1_types_proto_rawDesc), len(file_connector_v1_types_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   7,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

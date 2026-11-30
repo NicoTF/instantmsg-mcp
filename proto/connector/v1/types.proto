@@ -93,6 +93,23 @@ message Chat {
   bool archived = 8;
 }
 
+// Contact is a normalized participant of a chat.
+message Contact {
+  // Opaque contact identifier in the form <connector>:<account>:<native id>.
+  string id = 1;
+  string account_id = 2;
+  string display_name = 3;
+  string phone = 4;
+  string username = 5;
+  bool is_saved = 6;
+}
+
+// ChatDetails carries a chat together with its participant list.
+message ChatDetails {
+  Chat chat = 1;
+  repeated Contact participants = 2;
+}
+
 // MediaRef points at media attached to a message. Media bytes are downloaded
 // lazily through DownloadMedia; the reference is opaque to clients.
 message MediaRef {

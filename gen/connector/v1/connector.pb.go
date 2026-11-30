@@ -106,10 +106,16 @@ func (x *DescribeResponse) GetAccount() *AccountInfo {
 
 // ListChatsRequest paginates over chats.
 type ListChatsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	PageSize      int32                  `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	PageToken     string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	PageSize  int32                  `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	PageToken string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// query matches the chat title, case-insensitively. Empty means no filter.
+	Query string `protobuf:"bytes,4,opt,name=query,proto3" json:"query,omitempty"`
+	// kind filters by chat kind. CHAT_KIND_UNSPECIFIED means all kinds.
+	Kind ChatKind `protobuf:"varint,5,opt,name=kind,proto3,enum=connector.v1.ChatKind" json:"kind,omitempty"`
+	// unread_only keeps only chats with unread messages.
+	UnreadOnly    bool `protobuf:"varint,6,opt,name=unread_only,json=unreadOnly,proto3" json:"unread_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -165,6 +171,27 @@ func (x *ListChatsRequest) GetPageToken() string {
 	return ""
 }
 
+func (x *ListChatsRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+func (x *ListChatsRequest) GetKind() ChatKind {
+	if x != nil {
+		return x.Kind
+	}
+	return ChatKind_CHAT_KIND_UNSPECIFIED
+}
+
+func (x *ListChatsRequest) GetUnreadOnly() bool {
+	if x != nil {
+		return x.UnreadOnly
+	}
+	return false
+}
+
 // ListChatsResponse is one page of chats.
 type ListChatsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -218,6 +245,97 @@ func (x *ListChatsResponse) GetNextPageToken() string {
 	return ""
 }
 
+// GetChatRequest selects one chat.
+type GetChatRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Opaque chat identifier in the form <connector>:<account>:<native id>.
+	ChatId        string `protobuf:"bytes,1,opt,name=chat_id,json=chatId,proto3" json:"chat_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetChatRequest) Reset() {
+	*x = GetChatRequest{}
+	mi := &file_connector_v1_connector_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetChatRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetChatRequest) ProtoMessage() {}
+
+func (x *GetChatRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_connector_v1_connector_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetChatRequest.ProtoReflect.Descriptor instead.
+func (*GetChatRequest) Descriptor() ([]byte, []int) {
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *GetChatRequest) GetChatId() string {
+	if x != nil {
+		return x.ChatId
+	}
+	return ""
+}
+
+// GetChatResponse carries the chat and its participants.
+type GetChatResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Details       *ChatDetails           `protobuf:"bytes,1,opt,name=details,proto3" json:"details,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetChatResponse) Reset() {
+	*x = GetChatResponse{}
+	mi := &file_connector_v1_connector_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetChatResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetChatResponse) ProtoMessage() {}
+
+func (x *GetChatResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_connector_v1_connector_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetChatResponse.ProtoReflect.Descriptor instead.
+func (*GetChatResponse) Descriptor() ([]byte, []int) {
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *GetChatResponse) GetDetails() *ChatDetails {
+	if x != nil {
+		return x.Details
+	}
+	return nil
+}
+
 // FetchHistoryRequest selects a window of chat history.
 type FetchHistoryRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -232,7 +350,7 @@ type FetchHistoryRequest struct {
 
 func (x *FetchHistoryRequest) Reset() {
 	*x = FetchHistoryRequest{}
-	mi := &file_connector_v1_connector_proto_msgTypes[4]
+	mi := &file_connector_v1_connector_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -244,7 +362,7 @@ func (x *FetchHistoryRequest) String() string {
 func (*FetchHistoryRequest) ProtoMessage() {}
 
 func (x *FetchHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[4]
+	mi := &file_connector_v1_connector_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -257,7 +375,7 @@ func (x *FetchHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchHistoryRequest.ProtoReflect.Descriptor instead.
 func (*FetchHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{4}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *FetchHistoryRequest) GetChatId() string {
@@ -297,15 +415,19 @@ func (x *FetchHistoryRequest) GetAfter() *timestamppb.Timestamp {
 
 // FetchHistoryResponse is one streamed history message.
 type FetchHistoryResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Message       *Message               `protobuf:"bytes,1,opt,name=message,proto3" json:"message,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Message *Message               `protobuf:"bytes,1,opt,name=message,proto3" json:"message,omitempty"`
+	// next_page_token is set on the last message of a page when more messages
+	// follow. It is empty on the final page, so the tool layer can return a
+	// resumable cursor.
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FetchHistoryResponse) Reset() {
 	*x = FetchHistoryResponse{}
-	mi := &file_connector_v1_connector_proto_msgTypes[5]
+	mi := &file_connector_v1_connector_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -317,7 +439,7 @@ func (x *FetchHistoryResponse) String() string {
 func (*FetchHistoryResponse) ProtoMessage() {}
 
 func (x *FetchHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[5]
+	mi := &file_connector_v1_connector_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -330,7 +452,7 @@ func (x *FetchHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchHistoryResponse.ProtoReflect.Descriptor instead.
 func (*FetchHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{5}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *FetchHistoryResponse) GetMessage() *Message {
@@ -338,6 +460,13 @@ func (x *FetchHistoryResponse) GetMessage() *Message {
 		return x.Message
 	}
 	return nil
+}
+
+func (x *FetchHistoryResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
 }
 
 // TextContent is a plain text outgoing message.
@@ -351,7 +480,7 @@ type TextContent struct {
 
 func (x *TextContent) Reset() {
 	*x = TextContent{}
-	mi := &file_connector_v1_connector_proto_msgTypes[6]
+	mi := &file_connector_v1_connector_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -363,7 +492,7 @@ func (x *TextContent) String() string {
 func (*TextContent) ProtoMessage() {}
 
 func (x *TextContent) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[6]
+	mi := &file_connector_v1_connector_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -376,7 +505,7 @@ func (x *TextContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextContent.ProtoReflect.Descriptor instead.
 func (*TextContent) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{6}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *TextContent) GetBody() string {
@@ -409,7 +538,7 @@ type MediaContent struct {
 
 func (x *MediaContent) Reset() {
 	*x = MediaContent{}
-	mi := &file_connector_v1_connector_proto_msgTypes[7]
+	mi := &file_connector_v1_connector_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -421,7 +550,7 @@ func (x *MediaContent) String() string {
 func (*MediaContent) ProtoMessage() {}
 
 func (x *MediaContent) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[7]
+	mi := &file_connector_v1_connector_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -434,7 +563,7 @@ func (x *MediaContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MediaContent.ProtoReflect.Descriptor instead.
 func (*MediaContent) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{7}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *MediaContent) GetKind() MessageKind {
@@ -490,7 +619,7 @@ type ReactionContent struct {
 
 func (x *ReactionContent) Reset() {
 	*x = ReactionContent{}
-	mi := &file_connector_v1_connector_proto_msgTypes[8]
+	mi := &file_connector_v1_connector_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -502,7 +631,7 @@ func (x *ReactionContent) String() string {
 func (*ReactionContent) ProtoMessage() {}
 
 func (x *ReactionContent) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[8]
+	mi := &file_connector_v1_connector_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -515,7 +644,7 @@ func (x *ReactionContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReactionContent.ProtoReflect.Descriptor instead.
 func (*ReactionContent) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{8}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ReactionContent) GetMessageId() string {
@@ -552,7 +681,7 @@ type SendRequest struct {
 
 func (x *SendRequest) Reset() {
 	*x = SendRequest{}
-	mi := &file_connector_v1_connector_proto_msgTypes[9]
+	mi := &file_connector_v1_connector_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -564,7 +693,7 @@ func (x *SendRequest) String() string {
 func (*SendRequest) ProtoMessage() {}
 
 func (x *SendRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[9]
+	mi := &file_connector_v1_connector_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -577,7 +706,7 @@ func (x *SendRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendRequest.ProtoReflect.Descriptor instead.
 func (*SendRequest) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{9}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SendRequest) GetAccountId() string {
@@ -674,7 +803,7 @@ type SendResponse struct {
 
 func (x *SendResponse) Reset() {
 	*x = SendResponse{}
-	mi := &file_connector_v1_connector_proto_msgTypes[10]
+	mi := &file_connector_v1_connector_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -686,7 +815,7 @@ func (x *SendResponse) String() string {
 func (*SendResponse) ProtoMessage() {}
 
 func (x *SendResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[10]
+	mi := &file_connector_v1_connector_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -699,7 +828,7 @@ func (x *SendResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendResponse.ProtoReflect.Descriptor instead.
 func (*SendResponse) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{10}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *SendResponse) GetResult() *SendResult {
@@ -720,7 +849,7 @@ type MarkReadRequest struct {
 
 func (x *MarkReadRequest) Reset() {
 	*x = MarkReadRequest{}
-	mi := &file_connector_v1_connector_proto_msgTypes[11]
+	mi := &file_connector_v1_connector_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -732,7 +861,7 @@ func (x *MarkReadRequest) String() string {
 func (*MarkReadRequest) ProtoMessage() {}
 
 func (x *MarkReadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[11]
+	mi := &file_connector_v1_connector_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -745,7 +874,7 @@ func (x *MarkReadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarkReadRequest.ProtoReflect.Descriptor instead.
 func (*MarkReadRequest) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{11}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *MarkReadRequest) GetChatId() string {
@@ -772,7 +901,7 @@ type MarkReadResponse struct {
 
 func (x *MarkReadResponse) Reset() {
 	*x = MarkReadResponse{}
-	mi := &file_connector_v1_connector_proto_msgTypes[12]
+	mi := &file_connector_v1_connector_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -784,7 +913,7 @@ func (x *MarkReadResponse) String() string {
 func (*MarkReadResponse) ProtoMessage() {}
 
 func (x *MarkReadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[12]
+	mi := &file_connector_v1_connector_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -797,7 +926,7 @@ func (x *MarkReadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarkReadResponse.ProtoReflect.Descriptor instead.
 func (*MarkReadResponse) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{12}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MarkReadResponse) GetAck() *Ack {
@@ -817,7 +946,7 @@ type DownloadMediaRequest struct {
 
 func (x *DownloadMediaRequest) Reset() {
 	*x = DownloadMediaRequest{}
-	mi := &file_connector_v1_connector_proto_msgTypes[13]
+	mi := &file_connector_v1_connector_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -829,7 +958,7 @@ func (x *DownloadMediaRequest) String() string {
 func (*DownloadMediaRequest) ProtoMessage() {}
 
 func (x *DownloadMediaRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[13]
+	mi := &file_connector_v1_connector_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -842,7 +971,7 @@ func (x *DownloadMediaRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownloadMediaRequest.ProtoReflect.Descriptor instead.
 func (*DownloadMediaRequest) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{13}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *DownloadMediaRequest) GetMediaRef() *MediaRef {
@@ -863,7 +992,7 @@ type DownloadMediaResponse struct {
 
 func (x *DownloadMediaResponse) Reset() {
 	*x = DownloadMediaResponse{}
-	mi := &file_connector_v1_connector_proto_msgTypes[14]
+	mi := &file_connector_v1_connector_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -875,7 +1004,7 @@ func (x *DownloadMediaResponse) String() string {
 func (*DownloadMediaResponse) ProtoMessage() {}
 
 func (x *DownloadMediaResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[14]
+	mi := &file_connector_v1_connector_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -888,7 +1017,7 @@ func (x *DownloadMediaResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownloadMediaResponse.ProtoReflect.Descriptor instead.
 func (*DownloadMediaResponse) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{14}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *DownloadMediaResponse) GetData() []byte {
@@ -916,7 +1045,7 @@ type StreamEventsRequest struct {
 
 func (x *StreamEventsRequest) Reset() {
 	*x = StreamEventsRequest{}
-	mi := &file_connector_v1_connector_proto_msgTypes[15]
+	mi := &file_connector_v1_connector_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -928,7 +1057,7 @@ func (x *StreamEventsRequest) String() string {
 func (*StreamEventsRequest) ProtoMessage() {}
 
 func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[15]
+	mi := &file_connector_v1_connector_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -941,7 +1070,7 @@ func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamEventsRequest.ProtoReflect.Descriptor instead.
 func (*StreamEventsRequest) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{15}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *StreamEventsRequest) GetFromSeq() uint64 {
@@ -968,7 +1097,7 @@ type StreamEventsResponse struct {
 
 func (x *StreamEventsResponse) Reset() {
 	*x = StreamEventsResponse{}
-	mi := &file_connector_v1_connector_proto_msgTypes[16]
+	mi := &file_connector_v1_connector_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -980,7 +1109,7 @@ func (x *StreamEventsResponse) String() string {
 func (*StreamEventsResponse) ProtoMessage() {}
 
 func (x *StreamEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[16]
+	mi := &file_connector_v1_connector_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -993,7 +1122,7 @@ func (x *StreamEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamEventsResponse.ProtoReflect.Descriptor instead.
 func (*StreamEventsResponse) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{16}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *StreamEventsResponse) GetEvent() *Event {
@@ -1013,7 +1142,7 @@ type AckEventsRequest struct {
 
 func (x *AckEventsRequest) Reset() {
 	*x = AckEventsRequest{}
-	mi := &file_connector_v1_connector_proto_msgTypes[17]
+	mi := &file_connector_v1_connector_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1025,7 +1154,7 @@ func (x *AckEventsRequest) String() string {
 func (*AckEventsRequest) ProtoMessage() {}
 
 func (x *AckEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[17]
+	mi := &file_connector_v1_connector_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1038,7 +1167,7 @@ func (x *AckEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckEventsRequest.ProtoReflect.Descriptor instead.
 func (*AckEventsRequest) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{17}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *AckEventsRequest) GetUpToSeq() uint64 {
@@ -1058,7 +1187,7 @@ type AckEventsResponse struct {
 
 func (x *AckEventsResponse) Reset() {
 	*x = AckEventsResponse{}
-	mi := &file_connector_v1_connector_proto_msgTypes[18]
+	mi := &file_connector_v1_connector_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1070,7 +1199,7 @@ func (x *AckEventsResponse) String() string {
 func (*AckEventsResponse) ProtoMessage() {}
 
 func (x *AckEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_connector_v1_connector_proto_msgTypes[18]
+	mi := &file_connector_v1_connector_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1083,7 +1212,7 @@ func (x *AckEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckEventsResponse.ProtoReflect.Descriptor instead.
 func (*AckEventsResponse) Descriptor() ([]byte, []int) {
-	return file_connector_v1_connector_proto_rawDescGZIP(), []int{18}
+	return file_connector_v1_connector_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *AckEventsResponse) GetAck() *Ack {
@@ -1100,25 +1229,34 @@ const file_connector_v1_connector_proto_rawDesc = "" +
 	"\x1cconnector/v1/connector.proto\x12\fconnector.v1\x1a\x19connector/v1/events.proto\x1a\x18connector/v1/types.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x11\n" +
 	"\x0fDescribeRequest\"G\n" +
 	"\x10DescribeResponse\x123\n" +
-	"\aaccount\x18\x01 \x01(\v2\x19.connector.v1.AccountInfoR\aaccount\"m\n" +
+	"\aaccount\x18\x01 \x01(\v2\x19.connector.v1.AccountInfoR\aaccount\"\xd0\x01\n" +
 	"\x10ListChatsRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"e\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x14\n" +
+	"\x05query\x18\x04 \x01(\tR\x05query\x12*\n" +
+	"\x04kind\x18\x05 \x01(\x0e2\x16.connector.v1.ChatKindR\x04kind\x12\x1f\n" +
+	"\vunread_only\x18\x06 \x01(\bR\n" +
+	"unreadOnly\"e\n" +
 	"\x11ListChatsResponse\x12(\n" +
 	"\x05chats\x18\x01 \x03(\v2\x12.connector.v1.ChatR\x05chats\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xd0\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\")\n" +
+	"\x0eGetChatRequest\x12\x17\n" +
+	"\achat_id\x18\x01 \x01(\tR\x06chatId\"F\n" +
+	"\x0fGetChatResponse\x123\n" +
+	"\adetails\x18\x01 \x01(\v2\x19.connector.v1.ChatDetailsR\adetails\"\xd0\x01\n" +
 	"\x13FetchHistoryRequest\x12\x17\n" +
 	"\achat_id\x18\x01 \x01(\tR\x06chatId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
 	"page_token\x18\x03 \x01(\tR\tpageToken\x122\n" +
 	"\x06before\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x06before\x120\n" +
-	"\x05after\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x05after\"G\n" +
+	"\x05after\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x05after\"o\n" +
 	"\x14FetchHistoryResponse\x12/\n" +
-	"\amessage\x18\x01 \x01(\v2\x15.connector.v1.MessageR\amessage\"B\n" +
+	"\amessage\x18\x01 \x01(\v2\x15.connector.v1.MessageR\amessage\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"B\n" +
 	"\vTextContent\x12\x12\n" +
 	"\x04body\x18\x01 \x01(\tR\x04body\x12\x1f\n" +
 	"\vmention_ids\x18\x02 \x03(\tR\n" +
@@ -1165,10 +1303,11 @@ const file_connector_v1_connector_proto_rawDesc = "" +
 	"\x10AckEventsRequest\x12\x1a\n" +
 	"\tup_to_seq\x18\x01 \x01(\x04R\aupToSeq\"8\n" +
 	"\x11AckEventsResponse\x12#\n" +
-	"\x03ack\x18\x01 \x01(\v2\x11.connector.v1.AckR\x03ack2\x91\x05\n" +
+	"\x03ack\x18\x01 \x01(\v2\x11.connector.v1.AckR\x03ack2\xd9\x05\n" +
 	"\x10ConnectorService\x12I\n" +
 	"\bDescribe\x12\x1d.connector.v1.DescribeRequest\x1a\x1e.connector.v1.DescribeResponse\x12L\n" +
-	"\tListChats\x12\x1e.connector.v1.ListChatsRequest\x1a\x1f.connector.v1.ListChatsResponse\x12W\n" +
+	"\tListChats\x12\x1e.connector.v1.ListChatsRequest\x1a\x1f.connector.v1.ListChatsResponse\x12F\n" +
+	"\aGetChat\x12\x1c.connector.v1.GetChatRequest\x1a\x1d.connector.v1.GetChatResponse\x12W\n" +
 	"\fFetchHistory\x12!.connector.v1.FetchHistoryRequest\x1a\".connector.v1.FetchHistoryResponse0\x01\x12=\n" +
 	"\x04Send\x12\x19.connector.v1.SendRequest\x1a\x1a.connector.v1.SendResponse\x12I\n" +
 	"\bMarkRead\x12\x1d.connector.v1.MarkReadRequest\x1a\x1e.connector.v1.MarkReadResponse\x12Z\n" +
@@ -1188,73 +1327,81 @@ func file_connector_v1_connector_proto_rawDescGZIP() []byte {
 	return file_connector_v1_connector_proto_rawDescData
 }
 
-var file_connector_v1_connector_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_connector_v1_connector_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_connector_v1_connector_proto_goTypes = []any{
 	(*DescribeRequest)(nil),       // 0: connector.v1.DescribeRequest
 	(*DescribeResponse)(nil),      // 1: connector.v1.DescribeResponse
 	(*ListChatsRequest)(nil),      // 2: connector.v1.ListChatsRequest
 	(*ListChatsResponse)(nil),     // 3: connector.v1.ListChatsResponse
-	(*FetchHistoryRequest)(nil),   // 4: connector.v1.FetchHistoryRequest
-	(*FetchHistoryResponse)(nil),  // 5: connector.v1.FetchHistoryResponse
-	(*TextContent)(nil),           // 6: connector.v1.TextContent
-	(*MediaContent)(nil),          // 7: connector.v1.MediaContent
-	(*ReactionContent)(nil),       // 8: connector.v1.ReactionContent
-	(*SendRequest)(nil),           // 9: connector.v1.SendRequest
-	(*SendResponse)(nil),          // 10: connector.v1.SendResponse
-	(*MarkReadRequest)(nil),       // 11: connector.v1.MarkReadRequest
-	(*MarkReadResponse)(nil),      // 12: connector.v1.MarkReadResponse
-	(*DownloadMediaRequest)(nil),  // 13: connector.v1.DownloadMediaRequest
-	(*DownloadMediaResponse)(nil), // 14: connector.v1.DownloadMediaResponse
-	(*StreamEventsRequest)(nil),   // 15: connector.v1.StreamEventsRequest
-	(*StreamEventsResponse)(nil),  // 16: connector.v1.StreamEventsResponse
-	(*AckEventsRequest)(nil),      // 17: connector.v1.AckEventsRequest
-	(*AckEventsResponse)(nil),     // 18: connector.v1.AckEventsResponse
-	(*AccountInfo)(nil),           // 19: connector.v1.AccountInfo
-	(*Chat)(nil),                  // 20: connector.v1.Chat
-	(*timestamppb.Timestamp)(nil), // 21: google.protobuf.Timestamp
-	(*Message)(nil),               // 22: connector.v1.Message
-	(MessageKind)(0),              // 23: connector.v1.MessageKind
-	(*SendResult)(nil),            // 24: connector.v1.SendResult
-	(*Ack)(nil),                   // 25: connector.v1.Ack
-	(*MediaRef)(nil),              // 26: connector.v1.MediaRef
-	(*Event)(nil),                 // 27: connector.v1.Event
+	(*GetChatRequest)(nil),        // 4: connector.v1.GetChatRequest
+	(*GetChatResponse)(nil),       // 5: connector.v1.GetChatResponse
+	(*FetchHistoryRequest)(nil),   // 6: connector.v1.FetchHistoryRequest
+	(*FetchHistoryResponse)(nil),  // 7: connector.v1.FetchHistoryResponse
+	(*TextContent)(nil),           // 8: connector.v1.TextContent
+	(*MediaContent)(nil),          // 9: connector.v1.MediaContent
+	(*ReactionContent)(nil),       // 10: connector.v1.ReactionContent
+	(*SendRequest)(nil),           // 11: connector.v1.SendRequest
+	(*SendResponse)(nil),          // 12: connector.v1.SendResponse
+	(*MarkReadRequest)(nil),       // 13: connector.v1.MarkReadRequest
+	(*MarkReadResponse)(nil),      // 14: connector.v1.MarkReadResponse
+	(*DownloadMediaRequest)(nil),  // 15: connector.v1.DownloadMediaRequest
+	(*DownloadMediaResponse)(nil), // 16: connector.v1.DownloadMediaResponse
+	(*StreamEventsRequest)(nil),   // 17: connector.v1.StreamEventsRequest
+	(*StreamEventsResponse)(nil),  // 18: connector.v1.StreamEventsResponse
+	(*AckEventsRequest)(nil),      // 19: connector.v1.AckEventsRequest
+	(*AckEventsResponse)(nil),     // 20: connector.v1.AckEventsResponse
+	(*AccountInfo)(nil),           // 21: connector.v1.AccountInfo
+	(ChatKind)(0),                 // 22: connector.v1.ChatKind
+	(*Chat)(nil),                  // 23: connector.v1.Chat
+	(*ChatDetails)(nil),           // 24: connector.v1.ChatDetails
+	(*timestamppb.Timestamp)(nil), // 25: google.protobuf.Timestamp
+	(*Message)(nil),               // 26: connector.v1.Message
+	(MessageKind)(0),              // 27: connector.v1.MessageKind
+	(*SendResult)(nil),            // 28: connector.v1.SendResult
+	(*Ack)(nil),                   // 29: connector.v1.Ack
+	(*MediaRef)(nil),              // 30: connector.v1.MediaRef
+	(*Event)(nil),                 // 31: connector.v1.Event
 }
 var file_connector_v1_connector_proto_depIdxs = []int32{
-	19, // 0: connector.v1.DescribeResponse.account:type_name -> connector.v1.AccountInfo
-	20, // 1: connector.v1.ListChatsResponse.chats:type_name -> connector.v1.Chat
-	21, // 2: connector.v1.FetchHistoryRequest.before:type_name -> google.protobuf.Timestamp
-	21, // 3: connector.v1.FetchHistoryRequest.after:type_name -> google.protobuf.Timestamp
-	22, // 4: connector.v1.FetchHistoryResponse.message:type_name -> connector.v1.Message
-	23, // 5: connector.v1.MediaContent.kind:type_name -> connector.v1.MessageKind
-	6,  // 6: connector.v1.SendRequest.text:type_name -> connector.v1.TextContent
-	7,  // 7: connector.v1.SendRequest.media:type_name -> connector.v1.MediaContent
-	8,  // 8: connector.v1.SendRequest.reaction:type_name -> connector.v1.ReactionContent
-	24, // 9: connector.v1.SendResponse.result:type_name -> connector.v1.SendResult
-	25, // 10: connector.v1.MarkReadResponse.ack:type_name -> connector.v1.Ack
-	26, // 11: connector.v1.DownloadMediaRequest.media_ref:type_name -> connector.v1.MediaRef
-	27, // 12: connector.v1.StreamEventsResponse.event:type_name -> connector.v1.Event
-	25, // 13: connector.v1.AckEventsResponse.ack:type_name -> connector.v1.Ack
-	0,  // 14: connector.v1.ConnectorService.Describe:input_type -> connector.v1.DescribeRequest
-	2,  // 15: connector.v1.ConnectorService.ListChats:input_type -> connector.v1.ListChatsRequest
-	4,  // 16: connector.v1.ConnectorService.FetchHistory:input_type -> connector.v1.FetchHistoryRequest
-	9,  // 17: connector.v1.ConnectorService.Send:input_type -> connector.v1.SendRequest
-	11, // 18: connector.v1.ConnectorService.MarkRead:input_type -> connector.v1.MarkReadRequest
-	13, // 19: connector.v1.ConnectorService.DownloadMedia:input_type -> connector.v1.DownloadMediaRequest
-	15, // 20: connector.v1.ConnectorService.StreamEvents:input_type -> connector.v1.StreamEventsRequest
-	17, // 21: connector.v1.ConnectorService.AckEvents:input_type -> connector.v1.AckEventsRequest
-	1,  // 22: connector.v1.ConnectorService.Describe:output_type -> connector.v1.DescribeResponse
-	3,  // 23: connector.v1.ConnectorService.ListChats:output_type -> connector.v1.ListChatsResponse
-	5,  // 24: connector.v1.ConnectorService.FetchHistory:output_type -> connector.v1.FetchHistoryResponse
-	10, // 25: connector.v1.ConnectorService.Send:output_type -> connector.v1.SendResponse
-	12, // 26: connector.v1.ConnectorService.MarkRead:output_type -> connector.v1.MarkReadResponse
-	14, // 27: connector.v1.ConnectorService.DownloadMedia:output_type -> connector.v1.DownloadMediaResponse
-	16, // 28: connector.v1.ConnectorService.StreamEvents:output_type -> connector.v1.StreamEventsResponse
-	18, // 29: connector.v1.ConnectorService.AckEvents:output_type -> connector.v1.AckEventsResponse
-	22, // [22:30] is the sub-list for method output_type
-	14, // [14:22] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	21, // 0: connector.v1.DescribeResponse.account:type_name -> connector.v1.AccountInfo
+	22, // 1: connector.v1.ListChatsRequest.kind:type_name -> connector.v1.ChatKind
+	23, // 2: connector.v1.ListChatsResponse.chats:type_name -> connector.v1.Chat
+	24, // 3: connector.v1.GetChatResponse.details:type_name -> connector.v1.ChatDetails
+	25, // 4: connector.v1.FetchHistoryRequest.before:type_name -> google.protobuf.Timestamp
+	25, // 5: connector.v1.FetchHistoryRequest.after:type_name -> google.protobuf.Timestamp
+	26, // 6: connector.v1.FetchHistoryResponse.message:type_name -> connector.v1.Message
+	27, // 7: connector.v1.MediaContent.kind:type_name -> connector.v1.MessageKind
+	8,  // 8: connector.v1.SendRequest.text:type_name -> connector.v1.TextContent
+	9,  // 9: connector.v1.SendRequest.media:type_name -> connector.v1.MediaContent
+	10, // 10: connector.v1.SendRequest.reaction:type_name -> connector.v1.ReactionContent
+	28, // 11: connector.v1.SendResponse.result:type_name -> connector.v1.SendResult
+	29, // 12: connector.v1.MarkReadResponse.ack:type_name -> connector.v1.Ack
+	30, // 13: connector.v1.DownloadMediaRequest.media_ref:type_name -> connector.v1.MediaRef
+	31, // 14: connector.v1.StreamEventsResponse.event:type_name -> connector.v1.Event
+	29, // 15: connector.v1.AckEventsResponse.ack:type_name -> connector.v1.Ack
+	0,  // 16: connector.v1.ConnectorService.Describe:input_type -> connector.v1.DescribeRequest
+	2,  // 17: connector.v1.ConnectorService.ListChats:input_type -> connector.v1.ListChatsRequest
+	4,  // 18: connector.v1.ConnectorService.GetChat:input_type -> connector.v1.GetChatRequest
+	6,  // 19: connector.v1.ConnectorService.FetchHistory:input_type -> connector.v1.FetchHistoryRequest
+	11, // 20: connector.v1.ConnectorService.Send:input_type -> connector.v1.SendRequest
+	13, // 21: connector.v1.ConnectorService.MarkRead:input_type -> connector.v1.MarkReadRequest
+	15, // 22: connector.v1.ConnectorService.DownloadMedia:input_type -> connector.v1.DownloadMediaRequest
+	17, // 23: connector.v1.ConnectorService.StreamEvents:input_type -> connector.v1.StreamEventsRequest
+	19, // 24: connector.v1.ConnectorService.AckEvents:input_type -> connector.v1.AckEventsRequest
+	1,  // 25: connector.v1.ConnectorService.Describe:output_type -> connector.v1.DescribeResponse
+	3,  // 26: connector.v1.ConnectorService.ListChats:output_type -> connector.v1.ListChatsResponse
+	5,  // 27: connector.v1.ConnectorService.GetChat:output_type -> connector.v1.GetChatResponse
+	7,  // 28: connector.v1.ConnectorService.FetchHistory:output_type -> connector.v1.FetchHistoryResponse
+	12, // 29: connector.v1.ConnectorService.Send:output_type -> connector.v1.SendResponse
+	14, // 30: connector.v1.ConnectorService.MarkRead:output_type -> connector.v1.MarkReadResponse
+	16, // 31: connector.v1.ConnectorService.DownloadMedia:output_type -> connector.v1.DownloadMediaResponse
+	18, // 32: connector.v1.ConnectorService.StreamEvents:output_type -> connector.v1.StreamEventsResponse
+	20, // 33: connector.v1.ConnectorService.AckEvents:output_type -> connector.v1.AckEventsResponse
+	25, // [25:34] is the sub-list for method output_type
+	16, // [16:25] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_connector_v1_connector_proto_init() }
@@ -1264,7 +1411,7 @@ func file_connector_v1_connector_proto_init() {
 	}
 	file_connector_v1_events_proto_init()
 	file_connector_v1_types_proto_init()
-	file_connector_v1_connector_proto_msgTypes[9].OneofWrappers = []any{
+	file_connector_v1_connector_proto_msgTypes[11].OneofWrappers = []any{
 		(*SendRequest_Text)(nil),
 		(*SendRequest_Media)(nil),
 		(*SendRequest_Reaction)(nil),
@@ -1275,7 +1422,7 @@ func file_connector_v1_connector_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_connector_v1_connector_proto_rawDesc), len(file_connector_v1_connector_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   19,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

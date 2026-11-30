@@ -30,6 +30,9 @@ service ConnectorService {
   // ListChats returns chats visible to the account, newest activity first.
   rpc ListChats(ListChatsRequest) returns (ListChatsResponse);
 
+  // GetChat returns one chat with its participants.
+  rpc GetChat(GetChatRequest) returns (GetChatResponse);
+
   // FetchHistory streams messages of one chat, newest first. Only available
   // when the account advertises the history_fetch capability.
   rpc FetchHistory(FetchHistoryRequest) returns (stream FetchHistoryResponse);
@@ -63,12 +66,29 @@ message ListChatsRequest {
   string account_id = 1;
   int32 page_size = 2;
   string page_token = 3;
+  // query matches the chat title, case-insensitively. Empty means no filter.
+  string query = 4;
+  // kind filters by chat kind. CHAT_KIND_UNSPECIFIED means all kinds.
+  ChatKind kind = 5;
+  // unread_only keeps only chats with unread messages.
+  bool unread_only = 6;
 }
 
 // ListChatsResponse is one page of chats.
 message ListChatsResponse {
   repeated Chat chats = 1;
   string next_page_token = 2;
+}
+
+// GetChatRequest selects one chat.
+message GetChatRequest {
+  // Opaque chat identifier in the form <connector>:<account>:<native id>.
+  string chat_id = 1;
+}
+
+// GetChatResponse carries the chat and its participants.
+message GetChatResponse {
+  ChatDetails details = 1;
 }
 
 // FetchHistoryRequest selects a window of chat history.
@@ -83,6 +103,10 @@ message FetchHistoryRequest {
 // FetchHistoryResponse is one streamed history message.
 message FetchHistoryResponse {
   Message message = 1;
+  // next_page_token is set on the last message of a page when more messages
+  // follow. It is empty on the final page, so the tool layer can return a
+  // resumable cursor.
+  string next_page_token = 2;
 }
 
 // TextContent is a plain text outgoing message.
