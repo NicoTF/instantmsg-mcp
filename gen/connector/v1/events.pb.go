@@ -189,11 +189,14 @@ func (x *MessageDeleted) GetMessageId() string {
 
 // Receipt reports delivery or read state for one or more messages.
 type Receipt struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ChatId        string                 `protobuf:"bytes,1,opt,name=chat_id,json=chatId,proto3" json:"chat_id,omitempty"`
-	MessageIds    []string               `protobuf:"bytes,2,rep,name=message_ids,json=messageIds,proto3" json:"message_ids,omitempty"`
-	Type          ReceiptType            `protobuf:"varint,3,opt,name=type,proto3,enum=connector.v1.ReceiptType" json:"type,omitempty"`
-	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	ChatId     string                 `protobuf:"bytes,1,opt,name=chat_id,json=chatId,proto3" json:"chat_id,omitempty"`
+	MessageIds []string               `protobuf:"bytes,2,rep,name=message_ids,json=messageIds,proto3" json:"message_ids,omitempty"`
+	Type       ReceiptType            `protobuf:"varint,3,opt,name=type,proto3,enum=connector.v1.ReceiptType" json:"type,omitempty"`
+	Timestamp  *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	// up_to_message_id is set when the platform reports a high-water mark
+	// instead of a list of messages (for example Telegram reads).
+	UpToMessageId string `protobuf:"bytes,5,opt,name=up_to_message_id,json=upToMessageId,proto3" json:"up_to_message_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -254,6 +257,13 @@ func (x *Receipt) GetTimestamp() *timestamppb.Timestamp {
 		return x.Timestamp
 	}
 	return nil
+}
+
+func (x *Receipt) GetUpToMessageId() string {
+	if x != nil {
+		return x.UpToMessageId
+	}
+	return ""
 }
 
 // ChatUpdate reports a changed chat (title, unread counter, archive state).
@@ -534,13 +544,14 @@ const file_connector_v1_events_proto_rawDesc = "" +
 	"\x0eMessageDeleted\x12\x17\n" +
 	"\achat_id\x18\x01 \x01(\tR\x06chatId\x12\x1d\n" +
 	"\n" +
-	"message_id\x18\x02 \x01(\tR\tmessageId\"\xac\x01\n" +
+	"message_id\x18\x02 \x01(\tR\tmessageId\"\xd5\x01\n" +
 	"\aReceipt\x12\x17\n" +
 	"\achat_id\x18\x01 \x01(\tR\x06chatId\x12\x1f\n" +
 	"\vmessage_ids\x18\x02 \x03(\tR\n" +
 	"messageIds\x12-\n" +
 	"\x04type\x18\x03 \x01(\x0e2\x19.connector.v1.ReceiptTypeR\x04type\x128\n" +
-	"\ttimestamp\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\"4\n" +
+	"\ttimestamp\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12'\n" +
+	"\x10up_to_message_id\x18\x05 \x01(\tR\rupToMessageId\"4\n" +
 	"\n" +
 	"ChatUpdate\x12&\n" +
 	"\x04chat\x18\x01 \x01(\v2\x12.connector.v1.ChatR\x04chat\"b\n" +

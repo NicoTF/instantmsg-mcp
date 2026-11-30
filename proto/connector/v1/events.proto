@@ -37,6 +37,9 @@ message Receipt {
   repeated string message_ids = 2;
   ReceiptType type = 3;
   google.protobuf.Timestamp timestamp = 4;
+  // up_to_message_id is set when the platform reports a high-water mark
+  // instead of a list of messages (for example Telegram reads).
+  string up_to_message_id = 5;
 }
 
 // ChatUpdate reports a changed chat (title, unread counter, archive state).

@@ -109,10 +109,15 @@ message FetchHistoryResponse {
   string next_page_token = 2;
 }
 
-// TextContent is a plain text outgoing message.
+// TextContent is an outgoing text message.
 message TextContent {
   string body = 1;
+  // mention_ids is reserved: connectors that cannot resolve mentions must
+  // reject a non-empty list with CAPABILITY_UNSUPPORTED.
   repeated string mention_ids = 2;
+  // formatting declares how body should be interpreted. FORMATTING_UNSPECIFIED
+  // means plain text.
+  Formatting formatting = 3;
 }
 
 // MediaContent is an outgoing media message. data is inline for v0; streaming

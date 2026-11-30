@@ -469,11 +469,16 @@ func (x *FetchHistoryResponse) GetNextPageToken() string {
 	return ""
 }
 
-// TextContent is a plain text outgoing message.
+// TextContent is an outgoing text message.
 type TextContent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Body          string                 `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
-	MentionIds    []string               `protobuf:"bytes,2,rep,name=mention_ids,json=mentionIds,proto3" json:"mention_ids,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Body  string                 `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
+	// mention_ids is reserved: connectors that cannot resolve mentions must
+	// reject a non-empty list with CAPABILITY_UNSUPPORTED.
+	MentionIds []string `protobuf:"bytes,2,rep,name=mention_ids,json=mentionIds,proto3" json:"mention_ids,omitempty"`
+	// formatting declares how body should be interpreted. FORMATTING_UNSPECIFIED
+	// means plain text.
+	Formatting    Formatting `protobuf:"varint,3,opt,name=formatting,proto3,enum=connector.v1.Formatting" json:"formatting,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -520,6 +525,13 @@ func (x *TextContent) GetMentionIds() []string {
 		return x.MentionIds
 	}
 	return nil
+}
+
+func (x *TextContent) GetFormatting() Formatting {
+	if x != nil {
+		return x.Formatting
+	}
+	return Formatting_FORMATTING_UNSPECIFIED
 }
 
 // MediaContent is an outgoing media message. data is inline for v0; streaming
@@ -1256,11 +1268,14 @@ const file_connector_v1_connector_proto_rawDesc = "" +
 	"\x05after\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x05after\"o\n" +
 	"\x14FetchHistoryResponse\x12/\n" +
 	"\amessage\x18\x01 \x01(\v2\x15.connector.v1.MessageR\amessage\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"B\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"|\n" +
 	"\vTextContent\x12\x12\n" +
 	"\x04body\x18\x01 \x01(\tR\x04body\x12\x1f\n" +
 	"\vmention_ids\x18\x02 \x03(\tR\n" +
-	"mentionIds\"\xbb\x01\n" +
+	"mentionIds\x128\n" +
+	"\n" +
+	"formatting\x18\x03 \x01(\x0e2\x18.connector.v1.FormattingR\n" +
+	"formatting\"\xbb\x01\n" +
 	"\fMediaContent\x12-\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x19.connector.v1.MessageKindR\x04kind\x12\x12\n" +
 	"\x04data\x18\x02 \x01(\fR\x04data\x12\x1b\n" +
@@ -1356,11 +1371,12 @@ var file_connector_v1_connector_proto_goTypes = []any{
 	(*ChatDetails)(nil),           // 24: connector.v1.ChatDetails
 	(*timestamppb.Timestamp)(nil), // 25: google.protobuf.Timestamp
 	(*Message)(nil),               // 26: connector.v1.Message
-	(MessageKind)(0),              // 27: connector.v1.MessageKind
-	(*SendResult)(nil),            // 28: connector.v1.SendResult
-	(*Ack)(nil),                   // 29: connector.v1.Ack
-	(*MediaRef)(nil),              // 30: connector.v1.MediaRef
-	(*Event)(nil),                 // 31: connector.v1.Event
+	(Formatting)(0),               // 27: connector.v1.Formatting
+	(MessageKind)(0),              // 28: connector.v1.MessageKind
+	(*SendResult)(nil),            // 29: connector.v1.SendResult
+	(*Ack)(nil),                   // 30: connector.v1.Ack
+	(*MediaRef)(nil),              // 31: connector.v1.MediaRef
+	(*Event)(nil),                 // 32: connector.v1.Event
 }
 var file_connector_v1_connector_proto_depIdxs = []int32{
 	21, // 0: connector.v1.DescribeResponse.account:type_name -> connector.v1.AccountInfo
@@ -1370,38 +1386,39 @@ var file_connector_v1_connector_proto_depIdxs = []int32{
 	25, // 4: connector.v1.FetchHistoryRequest.before:type_name -> google.protobuf.Timestamp
 	25, // 5: connector.v1.FetchHistoryRequest.after:type_name -> google.protobuf.Timestamp
 	26, // 6: connector.v1.FetchHistoryResponse.message:type_name -> connector.v1.Message
-	27, // 7: connector.v1.MediaContent.kind:type_name -> connector.v1.MessageKind
-	8,  // 8: connector.v1.SendRequest.text:type_name -> connector.v1.TextContent
-	9,  // 9: connector.v1.SendRequest.media:type_name -> connector.v1.MediaContent
-	10, // 10: connector.v1.SendRequest.reaction:type_name -> connector.v1.ReactionContent
-	28, // 11: connector.v1.SendResponse.result:type_name -> connector.v1.SendResult
-	29, // 12: connector.v1.MarkReadResponse.ack:type_name -> connector.v1.Ack
-	30, // 13: connector.v1.DownloadMediaRequest.media_ref:type_name -> connector.v1.MediaRef
-	31, // 14: connector.v1.StreamEventsResponse.event:type_name -> connector.v1.Event
-	29, // 15: connector.v1.AckEventsResponse.ack:type_name -> connector.v1.Ack
-	0,  // 16: connector.v1.ConnectorService.Describe:input_type -> connector.v1.DescribeRequest
-	2,  // 17: connector.v1.ConnectorService.ListChats:input_type -> connector.v1.ListChatsRequest
-	4,  // 18: connector.v1.ConnectorService.GetChat:input_type -> connector.v1.GetChatRequest
-	6,  // 19: connector.v1.ConnectorService.FetchHistory:input_type -> connector.v1.FetchHistoryRequest
-	11, // 20: connector.v1.ConnectorService.Send:input_type -> connector.v1.SendRequest
-	13, // 21: connector.v1.ConnectorService.MarkRead:input_type -> connector.v1.MarkReadRequest
-	15, // 22: connector.v1.ConnectorService.DownloadMedia:input_type -> connector.v1.DownloadMediaRequest
-	17, // 23: connector.v1.ConnectorService.StreamEvents:input_type -> connector.v1.StreamEventsRequest
-	19, // 24: connector.v1.ConnectorService.AckEvents:input_type -> connector.v1.AckEventsRequest
-	1,  // 25: connector.v1.ConnectorService.Describe:output_type -> connector.v1.DescribeResponse
-	3,  // 26: connector.v1.ConnectorService.ListChats:output_type -> connector.v1.ListChatsResponse
-	5,  // 27: connector.v1.ConnectorService.GetChat:output_type -> connector.v1.GetChatResponse
-	7,  // 28: connector.v1.ConnectorService.FetchHistory:output_type -> connector.v1.FetchHistoryResponse
-	12, // 29: connector.v1.ConnectorService.Send:output_type -> connector.v1.SendResponse
-	14, // 30: connector.v1.ConnectorService.MarkRead:output_type -> connector.v1.MarkReadResponse
-	16, // 31: connector.v1.ConnectorService.DownloadMedia:output_type -> connector.v1.DownloadMediaResponse
-	18, // 32: connector.v1.ConnectorService.StreamEvents:output_type -> connector.v1.StreamEventsResponse
-	20, // 33: connector.v1.ConnectorService.AckEvents:output_type -> connector.v1.AckEventsResponse
-	25, // [25:34] is the sub-list for method output_type
-	16, // [16:25] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	27, // 7: connector.v1.TextContent.formatting:type_name -> connector.v1.Formatting
+	28, // 8: connector.v1.MediaContent.kind:type_name -> connector.v1.MessageKind
+	8,  // 9: connector.v1.SendRequest.text:type_name -> connector.v1.TextContent
+	9,  // 10: connector.v1.SendRequest.media:type_name -> connector.v1.MediaContent
+	10, // 11: connector.v1.SendRequest.reaction:type_name -> connector.v1.ReactionContent
+	29, // 12: connector.v1.SendResponse.result:type_name -> connector.v1.SendResult
+	30, // 13: connector.v1.MarkReadResponse.ack:type_name -> connector.v1.Ack
+	31, // 14: connector.v1.DownloadMediaRequest.media_ref:type_name -> connector.v1.MediaRef
+	32, // 15: connector.v1.StreamEventsResponse.event:type_name -> connector.v1.Event
+	30, // 16: connector.v1.AckEventsResponse.ack:type_name -> connector.v1.Ack
+	0,  // 17: connector.v1.ConnectorService.Describe:input_type -> connector.v1.DescribeRequest
+	2,  // 18: connector.v1.ConnectorService.ListChats:input_type -> connector.v1.ListChatsRequest
+	4,  // 19: connector.v1.ConnectorService.GetChat:input_type -> connector.v1.GetChatRequest
+	6,  // 20: connector.v1.ConnectorService.FetchHistory:input_type -> connector.v1.FetchHistoryRequest
+	11, // 21: connector.v1.ConnectorService.Send:input_type -> connector.v1.SendRequest
+	13, // 22: connector.v1.ConnectorService.MarkRead:input_type -> connector.v1.MarkReadRequest
+	15, // 23: connector.v1.ConnectorService.DownloadMedia:input_type -> connector.v1.DownloadMediaRequest
+	17, // 24: connector.v1.ConnectorService.StreamEvents:input_type -> connector.v1.StreamEventsRequest
+	19, // 25: connector.v1.ConnectorService.AckEvents:input_type -> connector.v1.AckEventsRequest
+	1,  // 26: connector.v1.ConnectorService.Describe:output_type -> connector.v1.DescribeResponse
+	3,  // 27: connector.v1.ConnectorService.ListChats:output_type -> connector.v1.ListChatsResponse
+	5,  // 28: connector.v1.ConnectorService.GetChat:output_type -> connector.v1.GetChatResponse
+	7,  // 29: connector.v1.ConnectorService.FetchHistory:output_type -> connector.v1.FetchHistoryResponse
+	12, // 30: connector.v1.ConnectorService.Send:output_type -> connector.v1.SendResponse
+	14, // 31: connector.v1.ConnectorService.MarkRead:output_type -> connector.v1.MarkReadResponse
+	16, // 32: connector.v1.ConnectorService.DownloadMedia:output_type -> connector.v1.DownloadMediaResponse
+	18, // 33: connector.v1.ConnectorService.StreamEvents:output_type -> connector.v1.StreamEventsResponse
+	20, // 34: connector.v1.ConnectorService.AckEvents:output_type -> connector.v1.AckEventsResponse
+	26, // [26:35] is the sub-list for method output_type
+	17, // [17:26] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_connector_v1_connector_proto_init() }
