@@ -26,7 +26,7 @@ services:
     image: postgres:17.12-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-msgmcp}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-msgmcp}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -44,7 +44,7 @@ services:
     <<: *app
     command: ["migrate"]
     environment:
-      MSGMCP_DATABASE_URL: &database_url "postgres://${POSTGRES_USER:-msgmcp}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-msgmcp}?sslmode=disable"
+      MSGMCP_DATABASE_URL: &database_url "postgres://${POSTGRES_USER:-msgmcp}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-msgmcp}?sslmode=disable"
       MSGMCP_LOG_LEVEL: ${MSGMCP_LOG_LEVEL:-info}
       MSGMCP_LOG_FORMAT: ${MSGMCP_LOG_FORMAT:-json}
     depends_on:
