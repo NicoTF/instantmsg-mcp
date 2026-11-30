@@ -3,6 +3,8 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -25,6 +27,7 @@ type Config struct {
 	Log      Log      `koanf:"log"`
 	Database Database `koanf:"database"`
 	Gateway  Gateway  `koanf:"gateway"`
+	Telegram Telegram `koanf:"telegram"`
 }
 
 // Log configures logging.
@@ -39,6 +42,12 @@ type Database struct {
 	MaxConns int32  `koanf:"max_conns"`
 }
 
+// ConnectorEndpoint is a remote connector address the gateway dials.
+type ConnectorEndpoint struct {
+	AccountID string `koanf:"account_id"`
+	Address   string `koanf:"address"`
+}
+
 // Gateway configures the HTTP gateway.
 type Gateway struct {
 	Listen          string `koanf:"listen"`
@@ -47,24 +56,70 @@ type Gateway struct {
 	// FakeConnector enables the deterministic in-process demo connector. It is
 	// for development only and must stay false in production.
 	FakeConnector bool `koanf:"fake_connector"`
+	// Connectors lists remote connector gRPC addresses. They are dialed
+	// lazily, so a connector that is still starting does not stop the gateway.
+	Connectors []ConnectorEndpoint `koanf:"connectors"`
 	// Shutdown is the parsed ShutdownTimeout. It is derived during validation
 	// and cannot be set directly.
 	Shutdown time.Duration `koanf:"-"`
 }
 
+// Telegram configures the Telegram connector and login commands. The gateway
+// does not require these fields, so they are validated by ValidateTelegram.
+type Telegram struct {
+	AccountID string `koanf:"account_id"`
+	// Mode is "user" or "bot".
+	Mode string `koanf:"mode"`
+
+	APIID       int    `koanf:"api_id"`
+	APIHash     string `koanf:"api_hash"`
+	APIHashFile string `koanf:"api_hash_file"`
+
+	Phone string `koanf:"phone"`
+
+	BotToken     string `koanf:"bot_token"`
+	BotTokenFile string `koanf:"bot_token_file"`
+
+	SessionKey     string `koanf:"session_key"`
+	SessionKeyFile string `koanf:"session_key_file"`
+
+	GRPCListen string `koanf:"grpc_listen"`
+	// SendAllowlist restricts outgoing messages to these opaque chat ids. When
+	// empty, sending is allowed to any chat.
+	SendAllowlist []string `koanf:"send_allowlist"`
+	// MaxFloodWait is the longest FLOOD_WAIT the connector sleeps through;
+	// longer waits surface as a retryable error.
+	MaxFloodWait       string `koanf:"max_flood_wait"`
+	RateLimitPerSecond int    `koanf:"rate_limit_per_second"`
+	RateLimitBurst     int    `koanf:"rate_limit_burst"`
+
+	// Derived values. They are resolved by ValidateTelegram and never decoded
+	// directly.
+	APIHashValue         string        `koanf:"-"`
+	BotTokenValue        string        `koanf:"-"`
+	SessionKeyBytes      []byte        `koanf:"-"`
+	MaxFloodWaitDuration time.Duration `koanf:"-"`
+}
+
 var defaults = map[string]any{
-	"log.level":                "info",
-	"log.format":               "json",
-	"database.max_conns":       10,
-	"gateway.listen":           "127.0.0.1:8080",
-	"gateway.public_url":       "http://127.0.0.1:8080",
-	"gateway.shutdown_timeout": "10s",
-	"gateway.fake_connector":   false,
+	"log.level":                      "info",
+	"log.format":                     "json",
+	"database.max_conns":             10,
+	"gateway.listen":                 "127.0.0.1:8080",
+	"gateway.public_url":             "http://127.0.0.1:8080",
+	"gateway.shutdown_timeout":       "10s",
+	"gateway.fake_connector":         false,
+	"telegram.account_id":            "tg:personal",
+	"telegram.mode":                  "user",
+	"telegram.grpc_listen":           "127.0.0.1:9090",
+	"telegram.max_flood_wait":        "30s",
+	"telegram.rate_limit_per_second": 20,
+	"telegram.rate_limit_burst":      20,
 }
 
 // envKeys maps the supported environment variables to koanf keys. Empty values
 // are treated as unset.
-var envKeys = map[string]string{
+var envKeys = map[string]string{ //nolint:gosec // environment variable names, not credentials
 	"MSGMCP_LOG_LEVEL":                "log.level",
 	"MSGMCP_LOG_FORMAT":               "log.format",
 	"MSGMCP_DATABASE_URL":             "database.url",
@@ -73,6 +128,21 @@ var envKeys = map[string]string{
 	"MSGMCP_GATEWAY_PUBLIC_URL":       "gateway.public_url",
 	"MSGMCP_GATEWAY_SHUTDOWN_TIMEOUT": "gateway.shutdown_timeout",
 	"MSGMCP_GATEWAY_FAKE_CONNECTOR":   "gateway.fake_connector",
+
+	"MSGMCP_TELEGRAM_ACCOUNT_ID":            "telegram.account_id",
+	"MSGMCP_TELEGRAM_MODE":                  "telegram.mode",
+	"MSGMCP_TELEGRAM_API_ID":                "telegram.api_id",
+	"MSGMCP_TELEGRAM_API_HASH":              "telegram.api_hash",
+	"MSGMCP_TELEGRAM_API_HASH_FILE":         "telegram.api_hash_file",
+	"MSGMCP_TELEGRAM_PHONE":                 "telegram.phone",
+	"MSGMCP_TELEGRAM_BOT_TOKEN":             "telegram.bot_token",
+	"MSGMCP_TELEGRAM_BOT_TOKEN_FILE":        "telegram.bot_token_file",
+	"MSGMCP_TELEGRAM_SESSION_KEY":           "telegram.session_key",
+	"MSGMCP_TELEGRAM_SESSION_KEY_FILE":      "telegram.session_key_file",
+	"MSGMCP_TELEGRAM_GRPC_LISTEN":           "telegram.grpc_listen",
+	"MSGMCP_TELEGRAM_MAX_FLOOD_WAIT":        "telegram.max_flood_wait",
+	"MSGMCP_TELEGRAM_RATE_LIMIT_PER_SECOND": "telegram.rate_limit_per_second",
+	"MSGMCP_TELEGRAM_RATE_LIMIT_BURST":      "telegram.rate_limit_burst",
 }
 
 // Load reads configuration. path may be empty to skip the YAML file.
@@ -86,7 +156,11 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("load config file %q: %w", path, err)
 		}
 	}
-	if err := k.Load(confmap.Provider(envOverrides(), "."), nil); err != nil {
+	overrides, err := envOverrides()
+	if err != nil {
+		return nil, err
+	}
+	if err := k.Load(confmap.Provider(overrides, "."), nil); err != nil {
 		return nil, fmt.Errorf("load config environment: %w", err)
 	}
 
@@ -105,14 +179,53 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-func envOverrides() map[string]any {
-	overrides := make(map[string]any, len(envKeys))
+func envOverrides() (map[string]any, error) {
+	overrides := make(map[string]any, len(envKeys)+3)
 	for env, key := range envKeys {
 		if value := os.Getenv(env); value != "" {
 			overrides[key] = value
 		}
 	}
-	return overrides
+	if raw := os.Getenv("MSGMCP_TELEGRAM_SEND_ALLOWLIST"); raw != "" {
+		overrides["telegram.send_allowlist"] = splitCSV(raw)
+	}
+	if raw := os.Getenv("MSGMCP_GATEWAY_CONNECTORS"); raw != "" {
+		connectors, err := parseConnectorEndpoints(raw)
+		if err != nil {
+			return nil, err
+		}
+		overrides["gateway.connectors"] = connectors
+	}
+	return overrides, nil
+}
+
+func splitCSV(raw string) []string {
+	parts := strings.Split(raw, ",")
+	values := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if value := strings.TrimSpace(part); value != "" {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// parseConnectorEndpoints parses account=address pairs separated by commas.
+func parseConnectorEndpoints(raw string) ([]map[string]any, error) {
+	parts := splitCSV(raw)
+	connectors := make([]map[string]any, 0, len(parts))
+	for _, part := range parts {
+		account, address, ok := strings.Cut(part, "=")
+		account, address = strings.TrimSpace(account), strings.TrimSpace(address)
+		if !ok || account == "" || address == "" {
+			return nil, fmt.Errorf("MSGMCP_GATEWAY_CONNECTORS: invalid entry %q, want account=address", part)
+		}
+		connectors = append(connectors, map[string]any{
+			"account_id": account,
+			"address":    address,
+		})
+	}
+	return connectors, nil
 }
 
 func (c *Config) validate() error {
@@ -136,7 +249,7 @@ func (c *Config) validate() error {
 	}
 
 	if err := validateListen(c.Gateway.Listen); err != nil {
-		return err
+		return fmt.Errorf("gateway.listen: %w", err)
 	}
 	if err := validatePublicURL(c.Gateway.PublicURL); err != nil {
 		return err
@@ -151,7 +264,154 @@ func (c *Config) validate() error {
 	}
 	c.Gateway.Shutdown = timeout
 
+	if err := validateConnectorEndpoints(c.Gateway.Connectors); err != nil {
+		return err
+	}
 	return nil
+}
+
+func validateConnectorEndpoints(connectors []ConnectorEndpoint) error {
+	seen := make(map[string]struct{}, len(connectors))
+	for i, endpoint := range connectors {
+		accountID := strings.TrimSpace(endpoint.AccountID)
+		address := strings.TrimSpace(endpoint.Address)
+		if accountID == "" {
+			return fmt.Errorf("gateway.connectors[%d].account_id: required", i)
+		}
+		parts := strings.SplitN(accountID, ":", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return fmt.Errorf("gateway.connectors[%d].account_id: want <connector>:<account>", i)
+		}
+		if address == "" {
+			return fmt.Errorf("gateway.connectors[%d].address: required", i)
+		}
+		if _, exists := seen[accountID]; exists {
+			return fmt.Errorf("gateway.connectors: duplicate account id %q", accountID)
+		}
+		seen[accountID] = struct{}{}
+	}
+	return nil
+}
+
+// ValidateTelegram validates and resolves the Telegram connector settings. It
+// is called by the connector and login commands, not by the gateway.
+func (c *Config) ValidateTelegram() error {
+	t := &c.Telegram
+	t.AccountID = strings.TrimSpace(t.AccountID)
+	if t.AccountID == "" {
+		t.AccountID = "tg:personal"
+	}
+	parts := strings.SplitN(t.AccountID, ":", 2)
+	if len(parts) != 2 || parts[0] != "tg" || parts[1] == "" {
+		return errors.New("telegram.account_id: want tg:<account>")
+	}
+
+	t.Mode = strings.ToLower(strings.TrimSpace(t.Mode))
+	switch t.Mode {
+	case "user", "bot":
+	default:
+		return errors.New("telegram.mode: must be user or bot")
+	}
+	if t.APIID <= 0 {
+		return errors.New("telegram.api_id: must be a positive integer")
+	}
+
+	apiHash, err := resolveSecret(t.APIHash, t.APIHashFile, "telegram.api_hash")
+	if err != nil {
+		return err
+	}
+	t.APIHashValue = apiHash
+
+	if t.Mode == "bot" {
+		botToken, err := resolveSecret(t.BotToken, t.BotTokenFile, "telegram.bot_token")
+		if err != nil {
+			return err
+		}
+		t.BotTokenValue = botToken
+	} else {
+		t.BotTokenValue = ""
+	}
+
+	keyRaw, err := resolveSecret(t.SessionKey, t.SessionKeyFile, "telegram.session_key")
+	if err != nil {
+		return err
+	}
+	key, err := decodeSessionKey(keyRaw)
+	if err != nil {
+		return err
+	}
+	t.SessionKeyBytes = key
+
+	if err := validateListen(t.GRPCListen); err != nil {
+		return fmt.Errorf("telegram.grpc_listen: %w", err)
+	}
+
+	maxFloodWait, err := time.ParseDuration(t.MaxFloodWait)
+	if err != nil {
+		return fmt.Errorf("telegram.max_flood_wait: %w", err)
+	}
+	if maxFloodWait <= 0 || maxFloodWait > 5*time.Minute {
+		return errors.New("telegram.max_flood_wait: must be between 0 and 5m")
+	}
+	t.MaxFloodWaitDuration = maxFloodWait
+
+	if t.RateLimitPerSecond <= 0 || t.RateLimitPerSecond > 1000 {
+		return errors.New("telegram.rate_limit_per_second: must be between 1 and 1000")
+	}
+	if t.RateLimitBurst <= 0 || t.RateLimitBurst > 1000 {
+		return errors.New("telegram.rate_limit_burst: must be between 1 and 1000")
+	}
+
+	allowed := make([]string, 0, len(t.SendAllowlist))
+	for _, chatID := range t.SendAllowlist {
+		chatID = strings.TrimSpace(chatID)
+		if chatID == "" {
+			continue
+		}
+		if !strings.HasPrefix(chatID, t.AccountID+":") || len(chatID) == len(t.AccountID)+1 {
+			return fmt.Errorf("telegram.send_allowlist: %q does not belong to account %q", chatID, t.AccountID)
+		}
+		allowed = append(allowed, chatID)
+	}
+	t.SendAllowlist = allowed
+	return nil
+}
+
+func resolveSecret(value, path, name string) (string, error) {
+	value, path = strings.TrimSpace(value), strings.TrimSpace(path)
+	switch {
+	case value != "" && path != "":
+		return "", fmt.Errorf("%s: set either the value or the file, not both", name)
+	case path != "":
+		raw, err := os.ReadFile(path) //nolint:gosec // operator-supplied secret file path
+		if err != nil {
+			return "", fmt.Errorf("%s: read secret file: %w", name, err)
+		}
+		resolved := strings.TrimSpace(string(raw))
+		if resolved == "" {
+			return "", fmt.Errorf("%s: secret file is empty", name)
+		}
+		return resolved, nil
+	case value != "":
+		return value, nil
+	default:
+		return "", fmt.Errorf("%s is required", name)
+	}
+}
+
+func decodeSessionKey(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 32 {
+		return decoded, nil
+	}
+	for _, encoding := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if decoded, err := encoding.DecodeString(raw); err == nil && len(decoded) == 32 {
+			return decoded, nil
+		}
+	}
+	return nil, errors.New("telegram.session_key: must decode to 32 bytes (base64 or hex)")
 }
 
 func validateDatabaseURL(raw string) error {
@@ -173,11 +433,11 @@ func validateDatabaseURL(raw string) error {
 func validateListen(addr string) error {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("gateway.listen: %w", err)
+		return err
 	}
 	value, err := strconv.Atoi(port)
 	if err != nil || value < 1 || value > 65535 {
-		return fmt.Errorf("gateway.listen: invalid port %q", port)
+		return fmt.Errorf("invalid port %q", port)
 	}
 	return nil
 }
