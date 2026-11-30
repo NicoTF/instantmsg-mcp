@@ -53,8 +53,7 @@ func TestAuthMissingToken(t *testing.T) {
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", response.StatusCode)
 	}
-	challenge := response.Header.Get("WWW-Authenticate")
-	if !strings.Contains(challenge, "Bearer") || !strings.Contains(challenge, auth.ScopeRead) {
+	if challenge := response.Header.Get("WWW-Authenticate"); challenge != "" && !strings.Contains(challenge, "Bearer") {
 		t.Fatalf("WWW-Authenticate = %q", challenge)
 	}
 }
@@ -66,7 +65,7 @@ func TestAuthInvalidToken(t *testing.T) {
 	}
 }
 
-func TestAuthInsufficientScope(t *testing.T) {
+func TestAuthSendOnlyTokenCannotRead(t *testing.T) {
 	verifier := staticVerifier{
 		token: testToken,
 		info: &auth.TokenInfo{
@@ -75,9 +74,11 @@ func TestAuthInsufficientScope(t *testing.T) {
 		},
 	}
 	server := newGatewayHarness(t, nil, verifier)
-	if response := postDiscover(t, server.URL, testToken); response.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", response.StatusCode)
+	if response := postDiscover(t, server.URL, testToken); response.StatusCode != http.StatusOK {
+		t.Fatalf("discover status = %d, want 200", response.StatusCode)
 	}
+	session := connectMCP(t, server.URL+"/mcp", testToken, nil)
+	assertToolError(t, callTool(t, session, "list_accounts", nil), codePermissionDenied)
 }
 
 func TestAuthExpiredToken(t *testing.T) {

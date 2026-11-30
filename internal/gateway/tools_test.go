@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
+	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 )
 
 type errorEnvelope struct {
@@ -25,6 +26,14 @@ func TestMCPToolsList(t *testing.T) {
 		"list_chats":    false,
 		"get_chat":      false,
 		"get_messages":  false,
+		"send_message":  false,
+		"mark_read":     false,
+	}
+	readOnly := map[string]bool{
+		"list_accounts": true,
+		"list_chats":    true,
+		"get_chat":      true,
+		"get_messages":  true,
 	}
 	for tool, err := range session.Tools(t.Context(), nil) {
 		if err != nil {
@@ -37,8 +46,13 @@ func TestMCPToolsList(t *testing.T) {
 		if tool.OutputSchema == nil {
 			t.Errorf("tool %q has no output schema", tool.Name)
 		}
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-			t.Errorf("tool %q is not marked read-only", tool.Name)
+		switch {
+		case tool.Annotations == nil:
+			t.Errorf("tool %q has no annotations", tool.Name)
+		case readOnly[tool.Name] && !tool.Annotations.ReadOnlyHint:
+			t.Errorf("read tool %q is not marked read-only", tool.Name)
+		case !readOnly[tool.Name] && tool.Annotations.ReadOnlyHint:
+			t.Errorf("write tool %q is marked read-only", tool.Name)
 		}
 	}
 	for name, seen := range want {
@@ -265,4 +279,71 @@ func assertToolError(t *testing.T, result *mcp.CallToolResult, code string) {
 	if strings.TrimSpace(envelope.Error.Message) == "" {
 		t.Fatal("error message is empty")
 	}
+}
+
+func newToolSession(t *testing.T, scopes ...string) *mcp.ClientSession {
+	t.Helper()
+	verifier := staticVerifier{
+		token: testToken,
+		info: &auth.TokenInfo{
+			Scopes:     scopes,
+			Expiration: time.Now().Add(time.Hour),
+			UserID:     "test-token-id",
+		},
+	}
+	server := newGatewayHarness(t, nil, verifier)
+	return connectMCP(t, server.URL+"/mcp", testToken, nil)
+}
+
+func TestMCPSendMessage(t *testing.T) {
+	session := newToolSession(t, auth.ScopeRead, auth.ScopeSend)
+	result := callTool(t, session, "send_message", map[string]any{
+		"chat_id":         "wa:demo:alice@s.whatsapp.net",
+		"text":            "hello from test",
+		"reply_to_id":     "wa:demo:alice-m0001",
+		"idempotency_key": "key-1",
+	})
+	if result.IsError {
+		t.Fatalf("send_message failed: %s", resultText(result))
+	}
+	output := decodeStructured[sendMessageOutput](t, result)
+	if output.MessageID == "" || output.Timestamp == nil {
+		t.Fatalf("output = %+v", output)
+	}
+	if text := resultText(result); strings.Contains(text, "hello from test") {
+		t.Fatalf("summary leaked message text: %q", text)
+	}
+
+	assertToolError(t, callTool(t, session, "send_message", map[string]any{
+		"chat_id": "wa:demo:missing", "text": "hello",
+	}), codeNotFound)
+	assertToolError(t, callTool(t, session, "send_message", map[string]any{
+		"chat_id": "wa:demo:alice@s.whatsapp.net", "text": "",
+	}), codeInvalidArgument)
+	assertToolError(t, callTool(t, session, "send_message", map[string]any{
+		"chat_id": "wa:demo:alice@s.whatsapp.net", "text": "hello", "format": "html",
+	}), codeInvalidArgument)
+}
+
+func TestMCPSendRequiresSendScope(t *testing.T) {
+	session := newToolSession(t, auth.ScopeRead)
+	assertToolError(t, callTool(t, session, "send_message", map[string]any{
+		"chat_id": "wa:demo:alice@s.whatsapp.net", "text": "hello",
+	}), codePermissionDenied)
+}
+
+func TestMCPMarkRead(t *testing.T) {
+	session := newToolSession(t, auth.ScopeRead, auth.ScopeSend)
+	result := callTool(t, session, "mark_read", map[string]any{
+		"chat_id":          "wa:demo:alice@s.whatsapp.net",
+		"up_to_message_id": "wa:demo:alice-m0001",
+	})
+	if result.IsError {
+		t.Fatalf("mark_read failed: %s", resultText(result))
+	}
+	output := decodeStructured[markReadOutput](t, result)
+	if output.AcknowledgedAt == nil {
+		t.Fatalf("output = %+v", output)
+	}
+	assertToolError(t, callTool(t, session, "mark_read", map[string]any{"chat_id": "wa:demo:missing"}), codeNotFound)
 }

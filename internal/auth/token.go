@@ -19,7 +19,7 @@ import (
 const (
 	// ScopeRead allows reading accounts, chats and messages.
 	ScopeRead = "messaging:read"
-	// ScopeSend is reserved for write tools in M2/M5.
+	// ScopeSend allows the write tools (M2).
 	ScopeSend = "messaging:send"
 	// ScopeMedia is reserved for media downloads in M4.
 	ScopeMedia = "media:read"

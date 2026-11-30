@@ -318,3 +318,50 @@ func parsePageToken(token string) (int, error) {
 	}
 	return offset, nil
 }
+
+// Send appends a text message to the in-memory chat.
+func (s *Server) Send(_ context.Context, req *connectorv1.SendRequest) (*connectorv1.SendResponse, error) {
+	if req.GetAccountId() != "" && req.GetAccountId() != AccountID {
+		return nil, status.Error(codes.NotFound, "account not found")
+	}
+	if req.GetIdempotencyKey() == "" {
+		return nil, status.Error(codes.InvalidArgument, "idempotency key is required")
+	}
+	messages, ok := s.messages[req.GetChatId()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "chat not found")
+	}
+	text := req.GetText()
+	if text == nil || strings.TrimSpace(text.GetBody()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "text is required")
+	}
+	nativeID := len(messages) + 1
+	messageID := AccountID + ":" + fmt.Sprintf("sent-%04d", nativeID)
+	ts := baseTime.Add(time.Duration(200+nativeID) * time.Minute)
+	message := &connectorv1.Message{
+		Id:        messageID,
+		ChatId:    req.GetChatId(),
+		SenderId:  AccountID + ":self",
+		Timestamp: timestamppb.New(ts),
+		Direction: connectorv1.Direction_DIRECTION_OUTGOING,
+		Kind:      connectorv1.MessageKind_MESSAGE_KIND_TEXT,
+		Text:      text.GetBody(),
+		ReplyToId: req.GetReplyToId(),
+	}
+	s.messages[req.GetChatId()] = append(messages, message)
+	return &connectorv1.SendResponse{Result: &connectorv1.SendResult{
+		MessageId: messageID,
+		NativeId:  fmt.Sprintf("%d", nativeID),
+		Timestamp: timestamppb.New(ts),
+	}}, nil
+}
+
+// MarkRead acknowledges a read marker in the in-memory chat.
+func (s *Server) MarkRead(_ context.Context, req *connectorv1.MarkReadRequest) (*connectorv1.MarkReadResponse, error) {
+	if _, ok := s.details[req.GetChatId()]; !ok {
+		return nil, status.Error(codes.NotFound, "chat not found")
+	}
+	return &connectorv1.MarkReadResponse{Ack: &connectorv1.Ack{
+		AcknowledgedAt: timestamppb.New(baseTime.Add(300 * time.Minute)),
+	}}, nil
+}

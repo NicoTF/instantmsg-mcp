@@ -96,7 +96,7 @@ func New(cfg Config, logger *slog.Logger, deps Dependencies) *Server {
 				PropagateRequestCancellation: true,
 			},
 		)
-		mux.Handle("/mcp", auth.HTTPMiddleware(deps.Tokens, auth.ScopeRead)(mcpHandler))
+		mux.Handle("/mcp", auth.HTTPMiddleware(deps.Tokens)(mcpHandler))
 	}
 
 	server.httpServer = &http.Server{

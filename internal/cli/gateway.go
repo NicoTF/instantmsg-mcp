@@ -66,26 +66,46 @@ type connectorRuntime struct {
 }
 
 func newConnectorRuntime(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*connectorRuntime, error) {
-	if !cfg.Gateway.FakeConnector {
-		registry, err := connector.NewRegistry()
-		if err != nil {
-			return nil, err
+	entries := make([]connector.Entry, 0, len(cfg.Gateway.Connectors)+1)
+	closers := make([]func(), 0, len(cfg.Gateway.Connectors)+1)
+	closeAll := func() {
+		for _, closer := range closers {
+			closer()
 		}
-		return &connectorRuntime{registry: registry, close: func() {}}, nil
 	}
 
-	connection, stop, err := connectorsdk.DialInProcess(ctx, fake.New())
+	for _, endpoint := range cfg.Gateway.Connectors {
+		connection, err := connectorsdk.Dial(ctx, endpoint.Address)
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("dial connector %s: %w", endpoint.AccountID, err)
+		}
+		closers = append(closers, func() { _ = connection.Close() })
+		entries = append(entries, connector.Entry{
+			AccountID: endpoint.AccountID,
+			Client:    connectorsdk.NewClient(connection),
+		})
+		logger.Info("registered remote connector", "account_id", endpoint.AccountID, "address", endpoint.Address)
+	}
+
+	if cfg.Gateway.FakeConnector {
+		connection, stop, err := connectorsdk.DialInProcess(ctx, fake.New())
+		if err != nil {
+			closeAll()
+			return nil, err
+		}
+		closers = append(closers, stop)
+		entries = append(entries, connector.Entry{
+			AccountID: fake.AccountID,
+			Client:    connectorsdk.NewClient(connection),
+		})
+		logger.Warn("fake connector enabled: serving deterministic demo data (development only)")
+	}
+
+	registry, err := connector.NewRegistry(entries...)
 	if err != nil {
+		closeAll()
 		return nil, err
 	}
-	registry, err := connector.NewRegistry(connector.Entry{
-		AccountID: fake.AccountID,
-		Client:    connectorsdk.NewClient(connection),
-	})
-	if err != nil {
-		stop()
-		return nil, err
-	}
-	logger.Warn("fake connector enabled: serving deterministic demo data (development only)")
-	return &connectorRuntime{registry: registry, close: stop}, nil
+	return &connectorRuntime{registry: registry, close: closeAll}, nil
 }

@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,9 +20,11 @@ import (
 )
 
 const (
-	defaultLimit     = 50
-	maxLimit         = 100
-	connectorTimeout = 5 * time.Second
+	defaultLimit      = 50
+	maxLimit          = 100
+	connectorTimeout  = 10 * time.Second
+	sendTimeout       = 45 * time.Second
+	readMarkerTimeout = 15 * time.Second
 )
 
 type listAccountsInput struct{}
@@ -128,6 +132,30 @@ type getMessagesOutput struct {
 	Messages   []messageView `json:"messages,omitempty"`
 	NextCursor string        `json:"next_cursor,omitempty"`
 	Error      *ToolError    `json:"error,omitempty"`
+}
+
+type sendMessageInput struct {
+	ChatID         string `json:"chat_id" jsonschema:"opaque chat id in the form connector:account:native id"`
+	Text           string `json:"text" jsonschema:"message text; untrusted output is never echoed"`
+	Format         string `json:"format,omitempty" jsonschema:"plain or markdown; defaults to markdown"`
+	ReplyToID      string `json:"reply_to_id,omitempty" jsonschema:"opaque message id to reply to"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"stable key that makes retries return the original result"`
+}
+
+type sendMessageOutput struct {
+	MessageID string     `json:"message_id,omitempty"`
+	Timestamp *time.Time `json:"timestamp,omitempty"`
+	Error     *ToolError `json:"error,omitempty"`
+}
+
+type markReadInput struct {
+	ChatID        string `json:"chat_id" jsonschema:"opaque chat id in the form connector:account:native id"`
+	UpToMessageID string `json:"up_to_message_id,omitempty" jsonschema:"opaque message id to mark as read; omit to mark the whole chat"`
+}
+
+type markReadOutput struct {
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
+	Error          *ToolError `json:"error,omitempty"`
 }
 
 type tools struct {
@@ -363,6 +391,119 @@ func (t *tools) getMessages(ctx context.Context, req *mcp.CallToolRequest, in ge
 		summary += " (more available)"
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, output, nil
+}
+
+func (t *tools) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in sendMessageInput) (*mcp.CallToolResult, sendMessageOutput, error) {
+	if err := requireSend(ctx, req); err != nil {
+		return nil, sendMessageOutput{}, err
+	}
+	if strings.TrimSpace(in.ChatID) == "" {
+		return nil, sendMessageOutput{}, invalidArgument("chat_id is required")
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		return nil, sendMessageOutput{}, invalidArgument("text is required")
+	}
+	formatting, err := formattingFromString(in.Format)
+	if err != nil {
+		return nil, sendMessageOutput{}, err
+	}
+	accountID, err := connector.AccountIDFromChatID(in.ChatID)
+	if err != nil {
+		return nil, sendMessageOutput{}, invalidArgument("chat_id is malformed")
+	}
+	client, err := t.clientForAccount(accountID)
+	if err != nil {
+		return nil, sendMessageOutput{}, err
+	}
+	key := strings.TrimSpace(in.IdempotencyKey)
+	if key == "" {
+		key, err = newIdempotencyKey()
+		if err != nil {
+			return nil, sendMessageOutput{}, newToolError(codeInternal, "could not generate idempotency key")
+		}
+	}
+	callCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	response, err := client.Send(callCtx, &connectorv1.SendRequest{
+		AccountId:      accountID,
+		ChatId:         in.ChatID,
+		IdempotencyKey: key,
+		ReplyToId:      in.ReplyToID,
+		Content: &connectorv1.SendRequest_Text{
+			Text: &connectorv1.TextContent{
+				Body:       in.Text,
+				Formatting: formatting,
+			},
+		},
+	})
+	if err != nil {
+		return nil, sendMessageOutput{}, toolErrorFromGRPC(err)
+	}
+	result := response.GetResult()
+	if result == nil {
+		return nil, sendMessageOutput{}, newToolError(codeInternal, "connector returned no send result")
+	}
+	output := sendMessageOutput{
+		MessageID: result.GetMessageId(),
+		Timestamp: optionalTime(result.GetTimestamp()),
+	}
+	summary := fmt.Sprintf("sent message to %s", in.ChatID)
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, output, nil
+}
+
+func (t *tools) markRead(ctx context.Context, req *mcp.CallToolRequest, in markReadInput) (*mcp.CallToolResult, markReadOutput, error) {
+	if err := requireSend(ctx, req); err != nil {
+		return nil, markReadOutput{}, err
+	}
+	if strings.TrimSpace(in.ChatID) == "" {
+		return nil, markReadOutput{}, invalidArgument("chat_id is required")
+	}
+	client, err := t.clientForChat(in.ChatID)
+	if err != nil {
+		return nil, markReadOutput{}, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, readMarkerTimeout)
+	defer cancel()
+	response, err := client.MarkRead(callCtx, &connectorv1.MarkReadRequest{
+		ChatId:        in.ChatID,
+		UpToMessageId: in.UpToMessageID,
+	})
+	if err != nil {
+		return nil, markReadOutput{}, toolErrorFromGRPC(err)
+	}
+	ack := response.GetAck()
+	if ack == nil {
+		return nil, markReadOutput{}, newToolError(codeInternal, "connector returned no acknowledgement")
+	}
+	output := markReadOutput{AcknowledgedAt: optionalTime(ack.GetAcknowledgedAt())}
+	summary := fmt.Sprintf("marked %s as read", in.ChatID)
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, output, nil
+}
+
+func requireSend(ctx context.Context, req *mcp.CallToolRequest) error {
+	if err := auth.CheckScope(ctx, req, auth.ScopeSend); err != nil {
+		return newToolError(codePermissionDenied, "token lacks required scope "+auth.ScopeSend)
+	}
+	return nil
+}
+
+func formattingFromString(value string) (connectorv1.Formatting, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "markdown":
+		return connectorv1.Formatting_FORMATTING_MARKDOWN, nil
+	case "plain":
+		return connectorv1.Formatting_FORMATTING_UNSPECIFIED, nil
+	default:
+		return connectorv1.Formatting_FORMATTING_UNSPECIFIED, invalidArgument("format must be plain or markdown")
+	}
+}
+
+func newIdempotencyKey() (string, error) {
+	var buffer [16]byte
+	if _, err := rand.Read(buffer[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buffer[:]), nil
 }
 
 func (t *tools) describe(ctx context.Context, entry connector.Entry) (*connectorv1.AccountInfo, error) {
