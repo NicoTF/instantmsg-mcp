@@ -21,8 +21,9 @@ Usage:
   msgmcp <command> [flags]
 
 Commands:
-  gateway      run the stateless MCP gateway (health endpoints only in M0)
+  gateway      run the stateless MCP gateway
   migrate      apply pending database migrations
+  token        create or revoke static API tokens
   healthcheck  probe a gateway HTTP endpoint (used by container healthchecks)
   version      print build information
   help         show this help
@@ -42,6 +43,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runGateway(ctx, args[1:], stderr)
 	case "migrate":
 		return runMigrate(ctx, args[1:], stderr)
+	case "token":
+		return runToken(ctx, args[1:], stdout, stderr)
 	case "healthcheck":
 		return runHealthcheck(ctx, args[1:], stdout, stderr)
 	case "version":

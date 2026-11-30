@@ -39,7 +39,7 @@ func TestMigrateUpDown(t *testing.T) {
 	if err := Migrate(ctx, dsn, logger); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	for _, table := range []string{"accounts", "chats", "messages", "events", "audit_log"} {
+	for _, table := range []string{"accounts", "chats", "messages", "events", "audit_log", "api_tokens"} {
 		if !tableExists(ctx, t, sqlDB, table) {
 			t.Fatalf("table %s does not exist after migration", table)
 		}
@@ -84,7 +84,7 @@ func TestMigrateUpDown(t *testing.T) {
 	if err := MigrateDown(ctx, dsn, logger); err != nil {
 		t.Fatalf("MigrateDown: %v", err)
 	}
-	for _, table := range []string{"accounts", "chats", "messages", "events", "audit_log"} {
+	for _, table := range []string{"accounts", "chats", "messages", "events", "audit_log", "api_tokens"} {
 		if tableExists(ctx, t, sqlDB, table) {
 			t.Fatalf("table %s still exists after rollback", table)
 		}
@@ -106,7 +106,7 @@ func dropSchema(t *testing.T, dsn string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sqlDB.ExecContext(ctx, `
-		DROP TABLE IF EXISTS audit_log, events, messages, chats, accounts, goose_db_version CASCADE;
+		DROP TABLE IF EXISTS api_tokens, audit_log, events, messages, chats, accounts, goose_db_version CASCADE;
 		DROP FUNCTION IF EXISTS set_updated_at() CASCADE;
 	`); err != nil {
 		t.Fatalf("clean schema: %v", err)
