@@ -44,6 +44,9 @@ type Gateway struct {
 	Listen          string `koanf:"listen"`
 	PublicURL       string `koanf:"public_url"`
 	ShutdownTimeout string `koanf:"shutdown_timeout"`
+	// FakeConnector enables the deterministic in-process demo connector. It is
+	// for development only and must stay false in production.
+	FakeConnector bool `koanf:"fake_connector"`
 	// Shutdown is the parsed ShutdownTimeout. It is derived during validation
 	// and cannot be set directly.
 	Shutdown time.Duration `koanf:"-"`
@@ -56,6 +59,7 @@ var defaults = map[string]any{
 	"gateway.listen":           "127.0.0.1:8080",
 	"gateway.public_url":       "http://127.0.0.1:8080",
 	"gateway.shutdown_timeout": "10s",
+	"gateway.fake_connector":   false,
 }
 
 // envKeys maps the supported environment variables to koanf keys. Empty values
@@ -68,6 +72,7 @@ var envKeys = map[string]string{
 	"MSGMCP_GATEWAY_LISTEN":           "gateway.listen",
 	"MSGMCP_GATEWAY_PUBLIC_URL":       "gateway.public_url",
 	"MSGMCP_GATEWAY_SHUTDOWN_TIMEOUT": "gateway.shutdown_timeout",
+	"MSGMCP_GATEWAY_FAKE_CONNECTOR":   "gateway.fake_connector",
 }
 
 // Load reads configuration. path may be empty to skip the YAML file.

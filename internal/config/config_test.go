@@ -47,6 +47,32 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Gateway.Shutdown != 10*time.Second {
 		t.Errorf("shutdown = %s, want 10s", cfg.Gateway.Shutdown)
 	}
+	if cfg.Gateway.FakeConnector {
+		t.Error("fake connector enabled by default")
+	}
+}
+
+func TestLoadFakeConnector(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+	path := writeConfig(t, "gateway:\n  fake_connector: true\n")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Gateway.FakeConnector {
+		t.Fatal("YAML fake_connector was not applied")
+	}
+
+	t.Setenv("MSGMCP_GATEWAY_FAKE_CONNECTOR", "false")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load with env override: %v", err)
+	}
+	if cfg.Gateway.FakeConnector {
+		t.Fatal("environment override was not applied")
+	}
 }
 
 func TestLoadYAMLAndEnvPrecedence(t *testing.T) {

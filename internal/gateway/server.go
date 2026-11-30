@@ -1,5 +1,5 @@
-// Package gateway implements the stateless msgmcp HTTP gateway process. In M0
-// it exposes liveness and readiness endpoints; the MCP endpoint is added in M1.
+// Package gateway implements the stateless msgmcp HTTP gateway: health
+// endpoints plus the authenticated MCP endpoint.
 package gateway
 
 import (
@@ -12,6 +12,11 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/NicoTF/instantmsg-mcp/internal/auth"
+	"github.com/NicoTF/instantmsg-mcp/internal/connector"
 )
 
 // Pinger is the minimal database dependency of the gateway health checks.
@@ -29,11 +34,24 @@ type Config struct {
 	ShutdownTimeout time.Duration
 }
 
+// Dependencies are the gateway's external collaborators.
+type Dependencies struct {
+	// Pinger checks database readiness. It may be nil in tests that only
+	// exercise the MCP handler.
+	Pinger Pinger
+	// Connectors holds the configured connector clients. A nil registry means
+	// no connectors are configured.
+	Connectors *connector.Registry
+	// Tokens authenticates bearer tokens. When nil, the MCP endpoint fails
+	// closed with 503.
+	Tokens auth.Verifier
+}
+
 // Server is the msgmcp HTTP gateway.
 type Server struct {
 	config     Config
 	logger     *slog.Logger
-	pinger     Pinger
+	deps       Dependencies
 	httpServer *http.Server
 
 	mu       sync.Mutex
@@ -41,20 +59,45 @@ type Server struct {
 }
 
 // New builds a gateway server.
-func New(cfg Config, logger *slog.Logger, pinger Pinger) *Server {
+func New(cfg Config, logger *slog.Logger, deps Dependencies) *Server {
 	if cfg.ShutdownTimeout <= 0 {
 		cfg.ShutdownTimeout = 10 * time.Second
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if deps.Connectors == nil {
+		registry, err := connector.NewRegistry()
+		if err == nil {
+			deps.Connectors = registry
+		}
 	}
 
 	server := &Server{
 		config: cfg,
 		logger: logger,
-		pinger: pinger,
+		deps:   deps,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", server.handleHealthz)
 	mux.HandleFunc("GET /readyz", server.handleReadyz)
+
+	if deps.Tokens == nil {
+		mux.HandleFunc("/mcp", handleMCPNotConfigured)
+	} else {
+		mcpServer := newMCPServer(logger, newTools(deps.Connectors, logger))
+		mcpHandler := mcp.NewStreamableHTTPHandler(
+			func(*http.Request) *mcp.Server { return mcpServer },
+			&mcp.StreamableHTTPOptions{
+				Stateless:                    true,
+				Logger:                       logger,
+				MaxRequestBodyBytes:          1 << 20,
+				PropagateRequestCancellation: true,
+			},
+		)
+		mux.Handle("/mcp", auth.HTTPMiddleware(deps.Tokens, auth.ScopeRead)(mcpHandler))
+	}
 
 	server.httpServer = &http.Server{
 		Addr:              cfg.Listen,
@@ -129,14 +172,14 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
-	if s.pinger == nil {
+	if s.deps.Pinger == nil {
 		http.Error(w, "not ready", http.StatusServiceUnavailable)
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := s.pinger.Ping(ctx); err != nil {
+	if err := s.deps.Pinger.Ping(ctx); err != nil {
 		s.logger.Warn("readiness check failed", "error", err)
 		http.Error(w, "not ready", http.StatusServiceUnavailable)
 		return
@@ -145,4 +188,8 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, "ready\n")
+}
+
+func handleMCPNotConfigured(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "authentication not configured", http.StatusServiceUnavailable)
 }

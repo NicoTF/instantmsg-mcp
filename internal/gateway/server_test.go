@@ -27,7 +27,7 @@ func newTestServer(t *testing.T, pinger Pinger) *Server {
 		Listen:          "127.0.0.1:0",
 		PublicURL:       "http://127.0.0.1:8080",
 		ShutdownTimeout: 2 * time.Second,
-	}, logger, pinger)
+	}, logger, Dependencies{Pinger: pinger})
 }
 
 func TestHealthAndReadiness(t *testing.T) {
@@ -45,7 +45,8 @@ func TestHealthAndReadiness(t *testing.T) {
 	}{
 		{name: "healthz", method: http.MethodGet, path: "/healthz", wantStatus: http.StatusOK, wantBody: "ok"},
 		{name: "readyz", method: http.MethodGet, path: "/readyz", wantStatus: http.StatusOK, wantBody: "ready"},
-		{name: "unknown path", method: http.MethodGet, path: "/mcp", wantStatus: http.StatusNotFound},
+		{name: "mcp without auth configured", method: http.MethodPost, path: "/mcp", wantStatus: http.StatusServiceUnavailable},
+		{name: "unknown path", method: http.MethodGet, path: "/unknown", wantStatus: http.StatusNotFound},
 		{name: "wrong method", method: http.MethodPost, path: "/healthz", wantStatus: http.StatusMethodNotAllowed},
 	}
 
