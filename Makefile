@@ -14,7 +14,7 @@ LDFLAGS := -s -w \
 	-X github.com/NicoTF/instantmsg-mcp/internal/version.Commit=$(COMMIT) \
 	-X github.com/NicoTF/instantmsg-mcp/internal/version.Date=$(DATE)
 
-.PHONY: help build test test-race test-integration lint fmt proto proto-check \
+.PHONY: help build test test-race test-integration test-conformance lint fmt proto proto-check \
 	proto-lint proto-format proto-breaking vuln docker-build up down logs clean
 
 help: ## Show available targets
@@ -33,6 +33,9 @@ test-race: ## Run unit tests with the race detector
 test-integration: ## Run DB migration tests (requires MSGMCP_TEST_DATABASE_URL)
 	@test -n "$$MSGMCP_TEST_DATABASE_URL" || { echo "MSGMCP_TEST_DATABASE_URL is required" >&2; exit 1; }
 	CGO_ENABLED=1 $(GO) test -race -count=1 ./internal/db/...
+
+test-conformance: ## Run the official MCP conformance suite (requires Node/npx)
+	MSGMCP_CONFORMANCE_REQUIRED=1 $(GO) test -tags=conformance -count=1 -run TestMCPProtocolConformance -v ./internal/gateway
 
 lint: ## Run go vet and check gofmt
 	$(GO) vet ./...
