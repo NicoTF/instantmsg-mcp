@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package connector.v1;
+
+import "connector/v1/types.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/NicoTF/instantmsg-mcp/gen/connector/v1;connectorv1";
+
+// EventType is the normalized event category written to the gateway inbox.
+enum EventType {
+  EVENT_TYPE_UNSPECIFIED = 0;
+  EVENT_TYPE_MESSAGE_NEW = 1;
+  EVENT_TYPE_MESSAGE_EDITED = 2;
+  EVENT_TYPE_MESSAGE_DELETED = 3;
+  EVENT_TYPE_RECEIPT = 4;
+  EVENT_TYPE_CHAT_UPDATED = 5;
+  EVENT_TYPE_ACCOUNT_STATUS = 6;
+}
+
+// ReceiptType is the delivery/read state reported by a receipt event.
+enum ReceiptType {
+  RECEIPT_TYPE_UNSPECIFIED = 0;
+  RECEIPT_TYPE_DELIVERED = 1;
+  RECEIPT_TYPE_READ = 2;
+}
+
+// MessageDeleted reports a message revoked on the platform.
+message MessageDeleted {
+  string chat_id = 1;
+  string message_id = 2;
+}
+
+// Receipt reports delivery or read state for one or more messages.
+message Receipt {
+  string chat_id = 1;
+  repeated string message_ids = 2;
+  ReceiptType type = 3;
+  google.protobuf.Timestamp timestamp = 4;
+}
+
+// ChatUpdate reports a changed chat (title, unread counter, archive state).
+message ChatUpdate {
+  Chat chat = 1;
+}
+
+// AccountStatusUpdate reports a connector account status transition.
+message AccountStatusUpdate {
+  AccountStatus status = 1;
+  string reason = 2;
+}
+
+// Event is one item of the connector outbox. seq is the connector-local
+// monotonically increasing sequence used by gateways for resumable streaming.
+message Event {
+  uint64 seq = 1;
+  EventType type = 2;
+  google.protobuf.Timestamp created_at = 3;
+
+  oneof payload {
+    Message message_new = 10;
+    Message message_edited = 11;
+    MessageDeleted message_deleted = 12;
+    Receipt receipt = 13;
+    ChatUpdate chat_updated = 14;
+    AccountStatusUpdate account_status = 15;
+  }
+}

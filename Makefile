@@ -1,0 +1,81 @@
+SHELL := /bin/sh
+
+GO ?= go
+BINDIR ?= bin
+IMAGE ?= msgmcp:local
+BASE ?= main
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+
+LDFLAGS := -s -w \
+	-X github.com/NicoTF/instantmsg-mcp/internal/version.Version=$(VERSION) \
+	-X github.com/NicoTF/instantmsg-mcp/internal/version.Commit=$(COMMIT) \
+	-X github.com/NicoTF/instantmsg-mcp/internal/version.Date=$(DATE)
+
+.PHONY: help build test test-race test-integration lint fmt proto proto-check \
+	proto-lint proto-format proto-breaking vuln docker-build up down logs clean
+
+help: ## Show available targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
+
+build: ## Build bin/msgmcp
+	@mkdir -p $(BINDIR)
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/msgmcp ./cmd/msgmcp
+
+test: ## Run unit tests
+	$(GO) test ./...
+
+test-race: ## Run unit tests with the race detector
+	$(GO) test -race -count=1 ./...
+
+test-integration: ## Run DB migration tests (requires MSGMCP_TEST_DATABASE_URL)
+	@test -n "$$MSGMCP_TEST_DATABASE_URL" || { echo "MSGMCP_TEST_DATABASE_URL is required" >&2; exit 1; }
+	CGO_ENABLED=1 $(GO) test -race -count=1 ./internal/db/...
+
+lint: ## Run go vet and check gofmt
+	$(GO) vet ./...
+	@files="$$(gofmt -l cmd internal pkg)"; \
+	if [ -n "$$files" ]; then echo "gofmt needed:" >&2; echo "$$files" >&2; exit 1; fi
+
+fmt: ## Format Go sources
+	gofmt -w cmd internal pkg
+
+proto: ## Format, lint and regenerate the gRPC contract
+	$(GO) tool buf format -w
+	$(GO) tool buf lint
+	$(GO) tool buf generate
+
+proto-check: ## Verify protobuf formatting, lint and generated-code drift
+	$(GO) tool buf format --diff --exit-code
+	$(GO) tool buf lint
+	$(GO) tool buf generate
+	git diff --exit-code -- gen
+
+proto-lint: ## Lint the protobuf contract
+	$(GO) tool buf lint
+
+proto-format: ## Check protobuf formatting
+	$(GO) tool buf format --diff --exit-code
+
+proto-breaking: ## Check protobuf breaking changes against BASE (default main)
+	$(GO) tool buf breaking --against ".git#branch=$(BASE)"
+
+vuln: ## Run govulncheck
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+docker-build: ## Build the container image
+	docker build -t $(IMAGE) .
+
+up: ## Start postgres, migrations and gateway
+	docker compose up --build -d
+
+down: ## Stop the compose stack
+	docker compose down
+
+logs: ## Follow compose logs
+	docker compose logs -f
+
+clean: ## Remove build and local cache output
+	rm -rf $(BINDIR) .cache

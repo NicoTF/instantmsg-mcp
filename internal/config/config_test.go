@@ -1,0 +1,152 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for key := range envKeys {
+		t.Setenv(key, "")
+	}
+}
+
+func writeConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return path
+}
+
+func TestLoadDefaults(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp?sslmode=disable")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Log.Level != "info" || cfg.Log.Format != "json" {
+		t.Errorf("unexpected log defaults: %+v", cfg.Log)
+	}
+	if cfg.Database.MaxConns != 10 {
+		t.Errorf("max conns = %d, want 10", cfg.Database.MaxConns)
+	}
+	if cfg.Gateway.Listen != "127.0.0.1:8080" {
+		t.Errorf("listen = %q", cfg.Gateway.Listen)
+	}
+	if cfg.Gateway.PublicURL != "http://127.0.0.1:8080" {
+		t.Errorf("public url = %q", cfg.Gateway.PublicURL)
+	}
+	if cfg.Gateway.Shutdown != 10*time.Second {
+		t.Errorf("shutdown = %s, want 10s", cfg.Gateway.Shutdown)
+	}
+}
+
+func TestLoadYAMLAndEnvPrecedence(t *testing.T) {
+	clearEnv(t)
+	path := writeConfig(t, `
+log:
+  level: debug
+  format: text
+database:
+  url: postgres://yaml:yaml@db:5432/yaml
+  max_conns: 7
+gateway:
+  listen: 0.0.0.0:9090
+  public_url: https://msgmcp.example.com
+  shutdown_timeout: 20s
+`)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://env:env@db:5432/env")
+	t.Setenv("MSGMCP_LOG_LEVEL", "warn")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Database.URL != "postgres://env:env@db:5432/env" { //nolint:gosec // test fixture
+		t.Errorf("database url = %q, want env override", cfg.Database.URL)
+	}
+	if cfg.Log.Level != "warn" {
+		t.Errorf("log level = %q, want env override", cfg.Log.Level)
+	}
+	if cfg.Log.Format != "text" {
+		t.Errorf("log format = %q, want YAML value", cfg.Log.Format)
+	}
+	if cfg.Database.MaxConns != 7 {
+		t.Errorf("max conns = %d, want 7", cfg.Database.MaxConns)
+	}
+	if cfg.Gateway.Shutdown != 20*time.Second {
+		t.Errorf("shutdown = %s, want 20s", cfg.Gateway.Shutdown)
+	}
+}
+
+func TestLoadUnknownKey(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+	path := writeConfig(t, "bogus: true\n")
+
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Fatalf("Load error = %v, want unknown key error mentioning bogus", err)
+	}
+}
+
+func TestLoadValidation(t *testing.T) {
+	base := "postgres://msgmcp:secret@localhost:5432/msgmcp" //nolint:gosec // test fixture
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr string
+	}{
+		{name: "missing database url", env: map[string]string{"MSGMCP_DATABASE_URL": ""}, wantErr: "database.url is required"},
+		{name: "bad database scheme", env: map[string]string{"MSGMCP_DATABASE_URL": "mysql://localhost/db"}, wantErr: "postgres://"},
+		{name: "database without host", env: map[string]string{"MSGMCP_DATABASE_URL": "postgres:///db"}, wantErr: "include a host"},
+		{name: "bad listen", env: map[string]string{"MSGMCP_GATEWAY_LISTEN": "127.0.0.1"}, wantErr: "gateway.listen"},
+		{name: "bad port", env: map[string]string{"MSGMCP_GATEWAY_LISTEN": "127.0.0.1:99999"}, wantErr: "invalid port"},
+		{name: "bad public url", env: map[string]string{"MSGMCP_GATEWAY_PUBLIC_URL": "ftp://example.com"}, wantErr: "scheme must be http or https"},
+		{name: "public url without host", env: map[string]string{"MSGMCP_GATEWAY_PUBLIC_URL": "http://"}, wantErr: "include a host"},
+		{name: "bad log level", env: map[string]string{"MSGMCP_LOG_LEVEL": "verbose"}, wantErr: "log.level"},
+		{name: "bad log format", env: map[string]string{"MSGMCP_LOG_FORMAT": "xml"}, wantErr: "log.format"},
+		{name: "zero max conns", env: map[string]string{"MSGMCP_DATABASE_MAX_CONNS": "0"}, wantErr: "database.max_conns"},
+		{name: "huge max conns", env: map[string]string{"MSGMCP_DATABASE_MAX_CONNS": "1001"}, wantErr: "database.max_conns"},
+		{name: "bad shutdown timeout", env: map[string]string{"MSGMCP_GATEWAY_SHUTDOWN_TIMEOUT": "soon"}, wantErr: "gateway.shutdown_timeout"},
+		{name: "negative shutdown timeout", env: map[string]string{"MSGMCP_GATEWAY_SHUTDOWN_TIMEOUT": "-1s"}, wantErr: "must be positive"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("MSGMCP_DATABASE_URL", base)
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			_, err := Load("")
+			if err == nil {
+				t.Fatalf("Load succeeded, want error containing %q", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Load error = %v, want substring %q", err, tc.wantErr)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatalf("error leaked a password: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadMissingFile(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+
+	_, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if err == nil || !strings.Contains(err.Error(), "load config file") {
+		t.Fatalf("Load error = %v, want config file error", err)
+	}
+}

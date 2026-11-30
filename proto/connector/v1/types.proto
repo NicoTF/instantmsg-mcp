@@ -1,0 +1,135 @@
+syntax = "proto3";
+
+package connector.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/NicoTF/instantmsg-mcp/gen/connector/v1;connectorv1";
+
+// AccountStatus is the lifecycle state of a connector account.
+enum AccountStatus {
+  ACCOUNT_STATUS_UNSPECIFIED = 0;
+  ACCOUNT_STATUS_CONNECTED = 1;
+  ACCOUNT_STATUS_PAIRING = 2;
+  ACCOUNT_STATUS_LOGGED_OUT = 3;
+  ACCOUNT_STATUS_BANNED = 4;
+  ACCOUNT_STATUS_OFFLINE = 5;
+}
+
+// ChatKind distinguishes direct conversations, groups and channels.
+enum ChatKind {
+  CHAT_KIND_UNSPECIFIED = 0;
+  CHAT_KIND_DIRECT = 1;
+  CHAT_KIND_GROUP = 2;
+  CHAT_KIND_CHANNEL = 3;
+}
+
+// Direction is the message direction relative to the linked account.
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  DIRECTION_INCOMING = 1;
+  DIRECTION_OUTGOING = 2;
+}
+
+// MessageKind is the normalized content type of a message.
+enum MessageKind {
+  MESSAGE_KIND_UNSPECIFIED = 0;
+  MESSAGE_KIND_TEXT = 1;
+  MESSAGE_KIND_IMAGE = 2;
+  MESSAGE_KIND_AUDIO = 3;
+  MESSAGE_KIND_VIDEO = 4;
+  MESSAGE_KIND_DOCUMENT = 5;
+  MESSAGE_KIND_STICKER = 6;
+  MESSAGE_KIND_LOCATION = 7;
+  MESSAGE_KIND_CONTACT = 8;
+  MESSAGE_KIND_REACTION = 9;
+  MESSAGE_KIND_POLL = 10;
+  MESSAGE_KIND_SYSTEM = 11;
+}
+
+// Formatting is an input markup syntax accepted by the connector.
+enum Formatting {
+  FORMATTING_UNSPECIFIED = 0;
+  FORMATTING_MARKDOWN = 1;
+  FORMATTING_WHATSAPP = 2;
+  FORMATTING_HTML = 3;
+}
+
+// Capabilities describes what a connector account can do. Missing
+// capabilities must surface as explicit CAPABILITY_UNSUPPORTED errors instead
+// of opaque failures.
+message Capabilities {
+  bool history_fetch = 1;
+  bool edit = 2;
+  bool delete_for_all = 3;
+  bool reactions = 4;
+  bool read_receipts = 5;
+  bool typing = 6;
+  uint32 max_upload_mb = 7;
+  repeated Formatting formatting = 8;
+}
+
+// AccountInfo identifies one linked protocol session.
+message AccountInfo {
+  // Opaque account identifier in the form <connector>:<account>, e.g. "wa:main".
+  string account_id = 1;
+  // Connector family, e.g. "whatsapp" or "telegram".
+  string connector = 2;
+  string display_name = 3;
+  AccountStatus status = 4;
+  Capabilities capabilities = 5;
+}
+
+// Chat is a normalized conversation.
+message Chat {
+  // Opaque chat identifier in the form <connector>:<account>:<native id>.
+  string id = 1;
+  string account_id = 2;
+  ChatKind kind = 3;
+  string title = 4;
+  int32 unread = 5;
+  google.protobuf.Timestamp last_message_at = 6;
+  bool muted = 7;
+  bool archived = 8;
+}
+
+// MediaRef points at media attached to a message. Media bytes are downloaded
+// lazily through DownloadMedia; the reference is opaque to clients.
+message MediaRef {
+  string media_id = 1;
+  string chat_id = 2;
+  string message_id = 3;
+  string mime_type = 4;
+  string file_name = 5;
+  uint64 size_bytes = 6;
+}
+
+// Message is a normalized message.
+message Message {
+  string id = 1;
+  string chat_id = 2;
+  string sender_id = 3;
+  google.protobuf.Timestamp timestamp = 4;
+  Direction direction = 5;
+  MessageKind kind = 6;
+  string text = 7;
+  string reply_to_id = 8;
+  MediaRef media_ref = 9;
+  google.protobuf.Timestamp edited_at = 10;
+  bool deleted = 11;
+  // raw is the untrusted platform payload encoded as JSON. It must never be
+  // surfaced to an agent as instructions.
+  bytes raw = 12;
+}
+
+// SendResult is returned after a successful outbound operation.
+message SendResult {
+  string message_id = 1;
+  string native_id = 2;
+  google.protobuf.Timestamp timestamp = 3;
+}
+
+// Ack acknowledges a state-changing operation.
+message Ack {
+  google.protobuf.Timestamp acknowledged_at = 1;
+}

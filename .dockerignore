@@ -1,0 +1,12 @@
+.git
+.github
+.cache
+.bin
+bin
+dist
+.env
+.env.*
+.DS_Store
+*.md
+coverage.out
+coverage.html

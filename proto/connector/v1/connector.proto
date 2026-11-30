@@ -1,0 +1,172 @@
+syntax = "proto3";
+
+package connector.v1;
+
+import "connector/v1/events.proto";
+import "connector/v1/types.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/NicoTF/instantmsg-mcp/gen/connector/v1;connectorv1";
+
+// ConnectorService is the v0 contract between the stateless MCP gateway and one
+// connector process. A connector process owns exactly one account session.
+//
+// Error conventions:
+//   - UNAVAILABLE: the connector has no usable connection to the platform.
+//   - UNAUTHENTICATED / PERMISSION_DENIED: the account is logged out or banned.
+//   - FAILED_PRECONDITION: the requested operation needs a capability the
+//     account does not advertise (google.rpc.ErrorInfo reason
+//     "CAPABILITY_UNSUPPORTED").
+//   - RESOURCE_EXHAUSTED: the platform rate-limited the request; include a
+//     google.rpc.RetryInfo detail with the retry delay.
+//   - INVALID_ARGUMENT: malformed or missing identifiers/arguments.
+//
+// Send requests carry an idempotency_key: retrying the same key must return the
+// original result instead of sending twice.
+service ConnectorService {
+  // Describe reports the account identity, state and capabilities.
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+
+  // ListChats returns chats visible to the account, newest activity first.
+  rpc ListChats(ListChatsRequest) returns (ListChatsResponse);
+
+  // FetchHistory streams messages of one chat, newest first. Only available
+  // when the account advertises the history_fetch capability.
+  rpc FetchHistory(FetchHistoryRequest) returns (stream FetchHistoryResponse);
+
+  // Send sends text, media or a reaction according to the content oneof.
+  rpc Send(SendRequest) returns (SendResponse);
+
+  // MarkRead marks a chat as read up to the given message.
+  rpc MarkRead(MarkReadRequest) returns (MarkReadResponse);
+
+  // DownloadMedia streams the bytes of a media reference.
+  rpc DownloadMedia(DownloadMediaRequest) returns (stream DownloadMediaResponse);
+
+  // StreamEvents streams outbox events starting at from_seq (inclusive).
+  rpc StreamEvents(StreamEventsRequest) returns (stream StreamEventsResponse);
+
+  // AckEvents confirms that all events up to up_to_seq were durably ingested.
+  rpc AckEvents(AckEventsRequest) returns (AckEventsResponse);
+}
+
+// DescribeRequest has no fields.
+message DescribeRequest {}
+
+// DescribeResponse carries the account descriptor.
+message DescribeResponse {
+  AccountInfo account = 1;
+}
+
+// ListChatsRequest paginates over chats.
+message ListChatsRequest {
+  string account_id = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+// ListChatsResponse is one page of chats.
+message ListChatsResponse {
+  repeated Chat chats = 1;
+  string next_page_token = 2;
+}
+
+// FetchHistoryRequest selects a window of chat history.
+message FetchHistoryRequest {
+  string chat_id = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  google.protobuf.Timestamp before = 4;
+  google.protobuf.Timestamp after = 5;
+}
+
+// FetchHistoryResponse is one streamed history message.
+message FetchHistoryResponse {
+  Message message = 1;
+}
+
+// TextContent is a plain text outgoing message.
+message TextContent {
+  string body = 1;
+  repeated string mention_ids = 2;
+}
+
+// MediaContent is an outgoing media message. data is inline for v0; streaming
+// upload may be added in a later milestone without breaking this contract.
+message MediaContent {
+  MessageKind kind = 1;
+  bytes data = 2;
+  string mime_type = 3;
+  string file_name = 4;
+  string caption = 5;
+  bool voice = 6;
+}
+
+// ReactionContent is an emoji reaction to an existing message.
+message ReactionContent {
+  string message_id = 1;
+  string emoji = 2;
+}
+
+// SendRequest is an idempotent outbound operation.
+message SendRequest {
+  string account_id = 1;
+  string chat_id = 2;
+  // idempotency_key must be stable across retries of the same logical send.
+  string idempotency_key = 3;
+  string reply_to_id = 4;
+
+  oneof content {
+    TextContent text = 10;
+    MediaContent media = 11;
+    ReactionContent reaction = 12;
+  }
+}
+
+// SendResponse reports the resulting message.
+message SendResponse {
+  SendResult result = 1;
+}
+
+// MarkReadRequest marks a chat as read up to a message.
+message MarkReadRequest {
+  string chat_id = 1;
+  string up_to_message_id = 2;
+}
+
+// MarkReadResponse acknowledges the read marker.
+message MarkReadResponse {
+  Ack ack = 1;
+}
+
+// DownloadMediaRequest selects media to download.
+message DownloadMediaRequest {
+  MediaRef media_ref = 1;
+}
+
+// DownloadMediaResponse is one streamed media chunk.
+message DownloadMediaResponse {
+  bytes data = 1;
+  uint64 offset = 2;
+}
+
+// StreamEventsRequest resumes the connector outbox from from_seq.
+message StreamEventsRequest {
+  uint64 from_seq = 1;
+  int32 max_batch = 2;
+}
+
+// StreamEventsResponse is one streamed outbox event.
+message StreamEventsResponse {
+  Event event = 1;
+}
+
+// AckEventsRequest confirms durable ingestion up to up_to_seq.
+message AckEventsRequest {
+  uint64 up_to_seq = 1;
+}
+
+// AckEventsResponse acknowledges the event cursor.
+message AckEventsResponse {
+  Ack ack = 1;
+}
