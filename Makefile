@@ -30,9 +30,9 @@ test: ## Run unit tests
 test-race: ## Run unit tests with the race detector
 	$(GO) test -race -count=1 ./...
 
-test-integration: ## Run DB migration tests (requires MSGMCP_TEST_DATABASE_URL)
+test-integration: ## Run Postgres integration tests (requires MSGMCP_TEST_DATABASE_URL)
 	@test -n "$$MSGMCP_TEST_DATABASE_URL" || { echo "MSGMCP_TEST_DATABASE_URL is required" >&2; exit 1; }
-	CGO_ENABLED=1 $(GO) test -race -count=1 ./internal/db/...
+	CGO_ENABLED=1 $(GO) test -race -count=1 ./internal/db/... ./internal/connector/telegram/...
 
 test-conformance: ## Run the official MCP conformance suite (requires Node/npx)
 	MSGMCP_CONFORMANCE_REQUIRED=1 $(GO) test -tags=conformance -count=1 -run TestMCPProtocolConformance -v ./internal/gateway
