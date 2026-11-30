@@ -7,13 +7,22 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 func runHealthcheck(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("healthcheck", stderr)
 	url := fs.String("url", "http://127.0.0.1:8080/readyz", "gateway endpoint to probe")
+	grpcAddr := fs.String("grpc", "", "connector gRPC address to probe instead of an HTTP URL")
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
+	}
+
+	if *grpcAddr != "" {
+		return checkGRPC(ctx, *grpcAddr, stdout, stderr)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, *url, nil)
@@ -36,6 +45,23 @@ func runHealthcheck(ctx context.Context, args []string, stdout, stderr io.Writer
 		return 1
 	}
 
+	_, _ = fmt.Fprintln(stdout, "ok")
+	return 0
+}
+
+func checkGRPC(ctx context.Context, address string, stdout, stderr io.Writer) int {
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "msgmcp healthcheck: %v\n", err)
+		return 1
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := healthpb.NewHealthClient(conn).Check(callCtx, &healthpb.HealthCheckRequest{}); err != nil {
+		_, _ = fmt.Fprintf(stderr, "msgmcp healthcheck: %v\n", err)
+		return 1
+	}
 	_, _ = fmt.Fprintln(stdout, "ok")
 	return 0
 }

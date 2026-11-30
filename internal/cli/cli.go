@@ -22,6 +22,8 @@ Usage:
 
 Commands:
   gateway      run the stateless MCP gateway
+  connector    run a messaging connector process
+  login        log in a Telegram account interactively
   migrate      apply pending database migrations
   token        create or revoke static API tokens
   healthcheck  probe a gateway HTTP endpoint (used by container healthchecks)
@@ -32,7 +34,7 @@ Use "msgmcp <command> -h" for command flags.
 `
 
 // Run dispatches a command line. It returns the process exit code.
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
@@ -41,6 +43,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "gateway":
 		return runGateway(ctx, args[1:], stderr)
+	case "connector":
+		return runConnector(ctx, args[1:], stderr)
+	case "login":
+		return runLogin(ctx, args[1:], stdin, stdout, stderr)
 	case "migrate":
 		return runMigrate(ctx, args[1:], stderr)
 	case "token":
