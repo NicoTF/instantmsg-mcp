@@ -382,12 +382,24 @@ applicabili (`tools-list`, `caching`, `dns-rebinding-protection`,
 
 ### M2 · Connettore Telegram (7–9 gg)
 
-- [ ] Login utente da CLI (codice, 2FA con `srpguard`) e modalità bot
-- [ ] Session storage cifrato su Postgres; updates manager con stato persistente
-- [ ] Normalizzazione degli update, outbox, `StreamEvents` e `AckEvents`
-- [ ] `FetchHistory`, invio testo con entità, `MarkRead`
-- [ ] Middleware floodwait e rate limit; test con `tgtest`
-- [ ] Allowlist di invio minima già qui, per fare test reali in sicurezza prima di M5
+Stato: completata il 30 novembre 2026.
+
+- [x] Login utente da CLI (codice, 2FA con `srpguard`) e modalità bot
+- [x] Session storage cifrato su Postgres; updates manager con stato persistente
+- [x] Normalizzazione degli update, outbox, `StreamEvents` e `AckEvents`
+- [x] `FetchHistory`, invio testo con entità, `MarkRead`
+- [x] Middleware floodwait e rate limit; test con `tgtest`
+- [x] Allowlist di invio minima già qui, per fare test reali in sicurezza prima di M5
+
+M2 ha aggiunto in modo additivo `TextContent.formatting` e
+`Receipt.up_to_message_id` al contratto gRPC. Il gateway espone anche
+`send_message` e `mark_read` (scope `messaging:send`), mentre l'allowlist del
+connettore, se configurata, limita i destinatari; una allowlist vuota consente
+l'invio a qualsiasi chat. L'ingester del gateway e
+`wait_for_events` restano in M4, quindi in M2 `StreamEvents`/`AckEvents` sono
+testati a livello di connettore. I limiti noti sono: solo testo, niente
+`mention_ids`, chat archiviate non elencate e receipt Telegram limitati
+all'high-water mark.
 
 ### M3 · Connettore WhatsApp (8–10 gg)
 
