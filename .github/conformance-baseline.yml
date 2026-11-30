@@ -1,0 +1,10 @@
+# Known M1 conformance limitations.
+#
+# server-stateless runs the full SEP-2575 scenario, which expects the SDK's
+# "everything server" diagnostic tools (test_missing_capability,
+# test_streaming_elicitation, test_logging_tool) and a declared prompts
+# capability. msgmcp intentionally exposes only its four M1 read tools, so those
+# checks are "not testable". The scenario still reports 23/28 checks passing;
+# the stateless transport itself is covered by TestStatelessNoSessionHeader.
+server:
+  - server-stateless
