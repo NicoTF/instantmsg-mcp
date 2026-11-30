@@ -44,6 +44,7 @@ Il client parla solo con il gateway; i connettori non sono esposti e tengono l'u
 service Connector {
   rpc Describe(DescribeRequest) returns (AccountInfo);              // stato e capability
   rpc ListChats(ListChatsRequest) returns (ListChatsResponse);
+  rpc GetChat(GetChatRequest) returns (GetChatResponse);           // dettagli e partecipanti
   rpc FetchHistory(FetchHistoryRequest) returns (stream Message);   // solo se history_fetch
   rpc Send(SendRequest) returns (SendResult);                       // testo, media, reazioni
   rpc MarkRead(MarkReadRequest) returns (Ack);
@@ -93,6 +94,7 @@ Ogni oggetto ha un id opaco `<connettore>:<account>:<id nativo>`, per esempio `w
 | Messaggio | `id`, `chat_id`, `sender_id`, `ts`, `direction`, `kind`, `text`, `reply_to_id`, `media_ref`, `edited_at`, `deleted`, `raw` (jsonb) | Chiave di idempotenza `(account_id, native_id)`; `kind` copre text, image, audio, video, document, sticker, location, contact, reaction, poll, system |
 | Contatto | `id`, `account_id`, `display_name`, `phone` o `username`, `is_saved` | Ricerca fuzzy con `pg_trgm` |
 | Evento | `seq` (bigserial), `type`, `payload`, `created_at` | Base del cursore: message.new, message.edited, message.deleted, receipt, chat.updated, account.status |
+| Token | `id`, `name`, `scopes`, `secret_hash`, `expires_at`, `revoked_at` | Statico in M1; solo hash SHA-256, sostituito da OAuth in M5 |
 
 Le **capability** di ogni account dichiarano cosa è possibile: `history_fetch`, `edit`, `delete_for_all`, `reactions`, `read_receipts`, `typing`, `max_upload_mb`, `formatting`. I tool restano gli stessi; se una capability manca, il tool risponde con un errore esplicito invece di fallire in modo opaco.
 
@@ -365,11 +367,18 @@ Stato: completata il 30 novembre 2026.
 
 ### M1 · Gateway MCP minimo (4–5 gg)
 
-- [ ] `StreamableHTTPHandler` del go-sdk con `Stateless = true`: è la condizione per servire 2026-07-28 via HTTP ([go-sdk v1.7.0](https://github.com/modelcontextprotocol/go-sdk/releases))
-- [ ] Tool di lettura (`list_accounts`, `list_chats`, `get_chat`, `get_messages`) sul connettore finto
-- [ ] Token statici con scope, hash e scadenza; CLI `token create` e `token revoke`
-- [ ] `outputSchema`, errori strutturati, paginazione a cursore
-- [ ] Conformance test MCP in CI e prova con un client reale via HTTPS
+Stato: completata il 30 novembre 2026.
+
+- [x] `StreamableHTTPHandler` del go-sdk con `Stateless = true`: è la condizione per servire 2026-07-28 via HTTP ([go-sdk v1.7.0](https://github.com/modelcontextprotocol/go-sdk/releases))
+- [x] Tool di lettura (`list_accounts`, `list_chats`, `get_chat`, `get_messages`) sul connettore finto
+- [x] Token statici con scope, hash e scadenza; CLI `token create` e `token revoke`
+- [x] `outputSchema`, errori strutturati, paginazione a cursore
+- [x] Conformance test MCP in CI e prova con un client reale via HTTPS
+
+Le aggiunte a `GetChat`, ai filtri di `ListChats` e a `next_page_token` sono
+additive e non-breaking. La suite ufficiale 2026-07-28 è eseguita sugli scenari
+applicabili (`tools-list`, `caching`, `dns-rebinding-protection`,
+`server-stateless` con baseline per i tool diagnostici non implementati).
 
 ### M2 · Connettore Telegram (7–9 gg)
 
