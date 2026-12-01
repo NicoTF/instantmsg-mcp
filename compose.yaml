@@ -2,7 +2,9 @@
 #
 # Default routing (option A in PLAN.md): the gateway is published only on
 # 127.0.0.1:8080. Change MCP_BIND/MCP_PORT for a LAN test, and see PLAN.md for
-# reverse-proxy and tunnel options. The Telegram connector is in M2; WhatsApp follows in M3.
+# reverse-proxy and tunnel options. The Telegram (M2) and WhatsApp (M3)
+# connectors are optional profiles: enable them with COMPOSE_PROFILES or
+# `docker compose --profile <name> up`.
 name: msgmcp
 
 x-app: &app
@@ -95,6 +97,33 @@ services:
       MSGMCP_TELEGRAM_SESSION_KEY: ${TELEGRAM_SESSION_KEY:-}
       MSGMCP_TELEGRAM_SEND_ALLOWLIST: ${TELEGRAM_SEND_ALLOWLIST:-}
       MSGMCP_TELEGRAM_GRPC_LISTEN: 0.0.0.0:9090
+      MSGMCP_LOG_LEVEL: ${MSGMCP_LOG_LEVEL:-info}
+      MSGMCP_LOG_FORMAT: ${MSGMCP_LOG_FORMAT:-json}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/msgmcp", "healthcheck", "--grpc", "127.0.0.1:9090"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - backend
+      - egress
+
+  connector-whatsapp:
+    <<: *app
+    command: ["connector", "whatsapp"]
+    profiles: ["whatsapp"]
+    environment:
+      MSGMCP_DATABASE_URL: *database_url
+      MSGMCP_WHATSAPP_ACCOUNT_ID: ${WHATSAPP_ACCOUNT_ID:-wa:main}
+      MSGMCP_WHATSAPP_STORE_SCHEMA: ${WHATSAPP_STORE_SCHEMA:-wa_store}
+      MSGMCP_WHATSAPP_STORE_DSN: ${MSGMCP_WHATSAPP_STORE_DSN:-}
+      MSGMCP_WHATSAPP_SEND_ALLOWLIST: ${WHATSAPP_SEND_ALLOWLIST:-}
+      MSGMCP_WHATSAPP_PAIR_SYNC_TIMEOUT: ${WHATSAPP_PAIR_SYNC_TIMEOUT:-120s}
+      MSGMCP_WHATSAPP_GRPC_LISTEN: 0.0.0.0:9090
       MSGMCP_LOG_LEVEL: ${MSGMCP_LOG_LEVEL:-info}
       MSGMCP_LOG_FORMAT: ${MSGMCP_LOG_FORMAT:-json}
     depends_on:
