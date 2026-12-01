@@ -22,6 +22,7 @@ import (
 	"golang.org/x/time/rate"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
+	"github.com/NicoTF/instantmsg-mcp/internal/connector/persistence"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector/telegram/store"
 	"github.com/NicoTF/instantmsg-mcp/internal/version"
 )
@@ -56,8 +57,8 @@ type Runtime struct {
 	session    *store.SessionStorage
 	state      *store.StateStorage
 	peers      *store.PeerStorage
-	outbox     *store.Outbox
-	idem       *store.Idempotency
+	outbox     *persistence.Outbox
+	idem       *persistence.Idempotency
 	normalizer *normalizer
 	logger     *slog.Logger
 	onStatus   StatusFunc
@@ -260,10 +261,10 @@ func (r *Runtime) DisplayName() string {
 func (r *Runtime) Logger() *slog.Logger { return r.logger }
 
 // Outbox returns the connector outbox.
-func (r *Runtime) Outbox() *store.Outbox { return r.outbox }
+func (r *Runtime) Outbox() *persistence.Outbox { return r.outbox }
 
 // Idempotency returns the send idempotency store.
-func (r *Runtime) Idempotency() *store.Idempotency { return r.idem }
+func (r *Runtime) Idempotency() *persistence.Idempotency { return r.idem }
 
 // Store returns the connector store.
 func (r *Runtime) Store() *store.Store { return r.store }

@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
-	"github.com/NicoTF/instantmsg-mcp/internal/connector/telegram/store"
+	"github.com/NicoTF/instantmsg-mcp/internal/connector/persistence"
 	"github.com/gotd/td/tg"
 )
 
@@ -20,7 +20,7 @@ const messageIndexLimit = 10_000
 // stored in the outbox.
 type normalizer struct {
 	accountID string
-	outbox    *store.Outbox
+	outbox    *persistence.Outbox
 	logger    *slog.Logger
 
 	mu     sync.Mutex
@@ -29,7 +29,7 @@ type normalizer struct {
 	selfID int64
 }
 
-func newNormalizer(accountID string, outbox *store.Outbox, logger *slog.Logger) *normalizer {
+func newNormalizer(accountID string, outbox *persistence.Outbox, logger *slog.Logger) *normalizer {
 	return &normalizer{
 		accountID: accountID,
 		outbox:    outbox,

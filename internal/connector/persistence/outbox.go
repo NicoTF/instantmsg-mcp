@@ -1,4 +1,7 @@
-package store
+// Package persistence contains the Postgres-backed state shared by every
+// connector: the durable event outbox, send idempotency results and the account
+// row helpers. Platform-specific data stays in the connector packages.
+package persistence
 
 import (
 	"context"
@@ -11,10 +14,24 @@ import (
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const outboxPollInterval = 500 * time.Millisecond
+
+// Execer is the subset of pgx used by account helpers. Both *pgxpool.Pool and
+// pgx.Tx implement it.
+type Execer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// Querier is the subset of pgx used by the outbox. Both *pgxpool.Pool and
+// pgx.Tx implement it.
+type Querier interface {
+	Execer
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
 
 // Outbox is the durable connector-local event queue.
 type Outbox struct {
@@ -22,26 +39,37 @@ type Outbox struct {
 	accountID string
 }
 
+// NewOutbox returns the outbox of one connector account.
+func NewOutbox(pool *pgxpool.Pool, accountID string) *Outbox {
+	return &Outbox{pool: pool, accountID: accountID}
+}
+
 // Append stores one event and assigns its sequence number.
 func (o *Outbox) Append(ctx context.Context, event *connectorv1.Event) error {
+	return o.AppendWith(ctx, o.pool, event)
+}
+
+// AppendWith stores one event inside the caller's transaction and assigns its
+// sequence number.
+func (o *Outbox) AppendWith(ctx context.Context, querier Querier, event *connectorv1.Event) error {
 	if event == nil {
-		return fmt.Errorf("append telegram event: nil event")
+		return errors.New("append connector event: nil event")
 	}
-	eventType := eventTypeName(event.GetType())
+	eventType := EventTypeName(event.GetType())
 	if eventType == "" {
-		return fmt.Errorf("append telegram event: unsupported event type %s", event.GetType())
+		return fmt.Errorf("append connector event: unsupported event type %s", event.GetType())
 	}
 	payload, err := proto.Marshal(event)
 	if err != nil {
-		return fmt.Errorf("marshal telegram event: %w", err)
+		return fmt.Errorf("marshal connector event: %w", err)
 	}
 	var seq int64
-	err = o.pool.QueryRow(ctx, `
+	err = querier.QueryRow(ctx, `
 		INSERT INTO connector_outbox (account_id, event_type, payload)
 		VALUES ($1, $2, $3)
 		RETURNING seq`, o.accountID, eventType, payload).Scan(&seq)
 	if err != nil {
-		return fmt.Errorf("append telegram event: %w", err)
+		return fmt.Errorf("append connector event: %w", err)
 	}
 	event.Seq = uint64(seq) //nolint:gosec // identity sequences are positive
 	return nil
@@ -57,7 +85,7 @@ func (o *Outbox) Stream(ctx context.Context, fromSeq uint64, maxBatch int, send 
 		maxBatch = 1000
 	}
 	if fromSeq > math.MaxInt64 {
-		return fmt.Errorf("stream telegram events: sequence out of range")
+		return fmt.Errorf("stream connector events: sequence out of range")
 	}
 	ticker := time.NewTicker(outboxPollInterval)
 	defer ticker.Stop()
@@ -93,7 +121,7 @@ func (o *Outbox) list(ctx context.Context, fromSeq uint64, maxBatch int) ([]*con
 		ORDER BY seq
 		LIMIT $3`, o.accountID, int64(fromSeq), maxBatch) //nolint:gosec // range checked by Stream
 	if err != nil {
-		return nil, fmt.Errorf("list telegram events: %w", err)
+		return nil, fmt.Errorf("list connector events: %w", err)
 	}
 	defer rows.Close()
 
@@ -102,17 +130,17 @@ func (o *Outbox) list(ctx context.Context, fromSeq uint64, maxBatch int) ([]*con
 		var seq int64
 		var payload []byte
 		if err := rows.Scan(&seq, &payload); err != nil {
-			return nil, fmt.Errorf("scan telegram event: %w", err)
+			return nil, fmt.Errorf("scan connector event: %w", err)
 		}
 		event := &connectorv1.Event{}
 		if err := proto.Unmarshal(payload, event); err != nil {
-			return nil, fmt.Errorf("decode telegram event: %w", err)
+			return nil, fmt.Errorf("decode connector event: %w", err)
 		}
 		event.Seq = uint64(seq) //nolint:gosec // identity sequences are positive
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate telegram events: %w", err)
+		return nil, fmt.Errorf("iterate connector events: %w", err)
 	}
 	return events, nil
 }
@@ -121,11 +149,11 @@ func (o *Outbox) list(ctx context.Context, fromSeq uint64, maxBatch int) ([]*con
 // deleted; the cursor is monotonic so an out-of-order ack cannot rewind it.
 func (o *Outbox) Ack(ctx context.Context, upToSeq uint64) error {
 	if upToSeq > math.MaxInt64 {
-		return fmt.Errorf("ack telegram events: sequence out of range")
+		return fmt.Errorf("ack connector events: sequence out of range")
 	}
 	tx, err := o.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("ack telegram events: begin: %w", err)
+		return fmt.Errorf("ack connector events: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -135,17 +163,17 @@ func (o *Outbox) Ack(ctx context.Context, upToSeq uint64) error {
 		ON CONFLICT (account_id) DO UPDATE
 		SET acked_seq = GREATEST(connector_event_cursors.acked_seq, EXCLUDED.acked_seq),
 		    updated_at = now()`, o.accountID, int64(upToSeq)); err != nil { //nolint:gosec // range checked
-		return fmt.Errorf("ack telegram events: update cursor: %w", err)
+		return fmt.Errorf("ack connector events: update cursor: %w", err)
 	}
 	if upToSeq > 0 {
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM connector_outbox WHERE account_id = $1 AND seq <= $2`,
 			o.accountID, int64(upToSeq)); err != nil { //nolint:gosec // range checked
-			return fmt.Errorf("ack telegram events: delete rows: %w", err)
+			return fmt.Errorf("ack connector events: delete rows: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("ack telegram events: commit: %w", err)
+		return fmt.Errorf("ack connector events: commit: %w", err)
 	}
 	return nil
 }
@@ -159,12 +187,13 @@ func (o *Outbox) AckedSeq(ctx context.Context) (uint64, error) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("get telegram ack cursor: %w", err)
+		return 0, fmt.Errorf("get connector ack cursor: %w", err)
 	}
 	return uint64(seq), nil //nolint:gosec // ack cursors are positive
 }
 
-func eventTypeName(value connectorv1.EventType) string {
+// EventTypeName maps a protobuf event type to the database event_type value.
+func EventTypeName(value connectorv1.EventType) string {
 	switch value {
 	case connectorv1.EventType_EVENT_TYPE_MESSAGE_NEW:
 		return "message.new"

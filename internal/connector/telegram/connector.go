@@ -21,7 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
-	"github.com/NicoTF/instantmsg-mcp/internal/connector/telegram/store"
+	"github.com/NicoTF/instantmsg-mcp/internal/connector/persistence"
 )
 
 const (
@@ -318,7 +318,7 @@ func (s *Service) Send(ctx context.Context, req *connectorv1.SendRequest) (*conn
 		NativeId:  fmt.Sprintf("%d", nativeID),
 		Timestamp: timestamppb.New(time.Unix(int64(sent.Date), 0).UTC()),
 	}
-	if err := s.runtime.Idempotency().Store(ctx, req.GetIdempotencyKey(), store.SendRecord{
+	if err := s.runtime.Idempotency().Store(ctx, req.GetIdempotencyKey(), persistence.SendRecord{
 		MessageID: result.GetMessageId(),
 		NativeID:  result.GetNativeId(),
 		SentAt:    result.GetTimestamp().AsTime(),

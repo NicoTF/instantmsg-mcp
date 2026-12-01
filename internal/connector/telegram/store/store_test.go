@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
+	"github.com/NicoTF/instantmsg-mcp/internal/connector/persistence"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector/telegram/store"
 	"github.com/NicoTF/instantmsg-mcp/internal/db"
 	"github.com/NicoTF/instantmsg-mcp/internal/dbtest"
@@ -249,7 +250,7 @@ func TestIdempotency(t *testing.T) {
 	pool, st := setup(t)
 	ctx := context.Background()
 	idempotency := st.Idempotency()
-	record := store.SendRecord{MessageID: "msg", NativeID: "1", SentAt: time.Now().UTC().Truncate(time.Second)}
+	record := persistence.SendRecord{MessageID: "msg", NativeID: "1", SentAt: time.Now().UTC().Truncate(time.Second)}
 	if _, found, err := idempotency.Lookup(ctx, "key"); err != nil || found {
 		t.Fatalf("Lookup empty = %v, %v", found, err)
 	}

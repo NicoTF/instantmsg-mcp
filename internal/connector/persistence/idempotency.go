@@ -1,4 +1,4 @@
-package store
+package persistence
 
 import (
 	"context"
@@ -25,6 +25,11 @@ type Idempotency struct {
 	accountID string
 }
 
+// NewIdempotency returns the send idempotency store of one connector account.
+func NewIdempotency(pool *pgxpool.Pool, accountID string) *Idempotency {
+	return &Idempotency{pool: pool, accountID: accountID}
+}
+
 // Lookup returns a non-expired send result.
 func (i *Idempotency) Lookup(ctx context.Context, key string) (SendRecord, bool, error) {
 	var record SendRecord
@@ -36,7 +41,7 @@ func (i *Idempotency) Lookup(ctx context.Context, key string) (SendRecord, bool,
 		return SendRecord{}, false, nil
 	}
 	if err != nil {
-		return SendRecord{}, false, fmt.Errorf("lookup telegram send result: %w", err)
+		return SendRecord{}, false, fmt.Errorf("lookup connector send result: %w", err)
 	}
 	return record, true, nil
 }
@@ -57,7 +62,7 @@ func (i *Idempotency) Store(ctx context.Context, key string, record SendRecord, 
 		    expires_at = EXCLUDED.expires_at`,
 		i.accountID, key, record.MessageID, record.NativeID, record.SentAt, time.Now().Add(ttl))
 	if err != nil {
-		return fmt.Errorf("store telegram send result: %w", err)
+		return fmt.Errorf("store connector send result: %w", err)
 	}
 	return nil
 }
