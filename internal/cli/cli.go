@@ -22,8 +22,9 @@ Usage:
 
 Commands:
   gateway      run the stateless MCP gateway
-  connector    run a messaging connector process
+  connector    run a messaging connector process ([telegram|whatsapp])
   login        log in a Telegram account interactively
+  pair         link a WhatsApp account with a phone number or QR code
   migrate      apply pending database migrations
   token        create or revoke static API tokens
   healthcheck  probe a gateway HTTP endpoint (used by container healthchecks)
@@ -47,6 +48,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runConnector(ctx, args[1:], stderr)
 	case "login":
 		return runLogin(ctx, args[1:], stdin, stdout, stderr)
+	case "pair":
+		return runPair(ctx, args[1:], stdout, stderr)
 	case "migrate":
 		return runMigrate(ctx, args[1:], stderr)
 	case "token":
