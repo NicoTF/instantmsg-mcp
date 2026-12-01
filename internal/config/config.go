@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ type Config struct {
 	Database Database `koanf:"database"`
 	Gateway  Gateway  `koanf:"gateway"`
 	Telegram Telegram `koanf:"telegram"`
+	WhatsApp WhatsApp `koanf:"whatsapp"`
 }
 
 // Log configures logging.
@@ -101,6 +103,30 @@ type Telegram struct {
 	MaxFloodWaitDuration time.Duration `koanf:"-"`
 }
 
+// WhatsApp configures the WhatsApp connector and pairing commands. The gateway
+// does not require these fields, so they are validated by ValidateWhatsApp.
+type WhatsApp struct {
+	AccountID  string `koanf:"account_id"`
+	GRPCListen string `koanf:"grpc_listen"`
+	// StoreSchema is the Postgres schema holding the whatsmeow session tables.
+	StoreSchema string `koanf:"store_schema"`
+	// StoreDSN is an optional DSN for a dedicated whatsmeow role. When empty,
+	// the main database URL is used with search_path set to StoreSchema.
+	StoreDSN     string `koanf:"store_dsn"`
+	StoreDSNFile string `koanf:"store_dsn_file"`
+	// SendAllowlist restricts outgoing messages to these opaque chat ids. When
+	// empty, sending is allowed to any chat observed by the connector.
+	SendAllowlist []string `koanf:"send_allowlist"`
+	// PairSyncTimeout is how long the pair command keeps the connection open to
+	// import the initial history sync. Zero disables the grace period.
+	PairSyncTimeout string `koanf:"pair_sync_timeout"`
+
+	// Derived values. They are resolved by ValidateWhatsApp and never decoded
+	// directly.
+	StoreURL                string        `koanf:"-"`
+	PairSyncTimeoutDuration time.Duration `koanf:"-"`
+}
+
 var defaults = map[string]any{
 	"log.level":                      "info",
 	"log.format":                     "json",
@@ -115,6 +141,10 @@ var defaults = map[string]any{
 	"telegram.max_flood_wait":        "30s",
 	"telegram.rate_limit_per_second": 20,
 	"telegram.rate_limit_burst":      20,
+	"whatsapp.account_id":            "wa:main",
+	"whatsapp.grpc_listen":           "127.0.0.1:9091",
+	"whatsapp.store_schema":          "wa_store",
+	"whatsapp.pair_sync_timeout":     "120s",
 }
 
 // envKeys maps the supported environment variables to koanf keys. Empty values
@@ -143,6 +173,13 @@ var envKeys = map[string]string{ //nolint:gosec // environment variable names, n
 	"MSGMCP_TELEGRAM_MAX_FLOOD_WAIT":        "telegram.max_flood_wait",
 	"MSGMCP_TELEGRAM_RATE_LIMIT_PER_SECOND": "telegram.rate_limit_per_second",
 	"MSGMCP_TELEGRAM_RATE_LIMIT_BURST":      "telegram.rate_limit_burst",
+
+	"MSGMCP_WHATSAPP_ACCOUNT_ID":        "whatsapp.account_id",
+	"MSGMCP_WHATSAPP_GRPC_LISTEN":       "whatsapp.grpc_listen",
+	"MSGMCP_WHATSAPP_STORE_SCHEMA":      "whatsapp.store_schema",
+	"MSGMCP_WHATSAPP_STORE_DSN":         "whatsapp.store_dsn",
+	"MSGMCP_WHATSAPP_STORE_DSN_FILE":    "whatsapp.store_dsn_file",
+	"MSGMCP_WHATSAPP_PAIR_SYNC_TIMEOUT": "whatsapp.pair_sync_timeout",
 }
 
 // Load reads configuration. path may be empty to skip the YAML file.
@@ -188,6 +225,9 @@ func envOverrides() (map[string]any, error) {
 	}
 	if raw := os.Getenv("MSGMCP_TELEGRAM_SEND_ALLOWLIST"); raw != "" {
 		overrides["telegram.send_allowlist"] = splitCSV(raw)
+	}
+	if raw := os.Getenv("MSGMCP_WHATSAPP_SEND_ALLOWLIST"); raw != "" {
+		overrides["whatsapp.send_allowlist"] = splitCSV(raw)
 	}
 	if raw := os.Getenv("MSGMCP_GATEWAY_CONNECTORS"); raw != "" {
 		connectors, err := parseConnectorEndpoints(raw)
@@ -375,6 +415,100 @@ func (c *Config) ValidateTelegram() error {
 	}
 	t.SendAllowlist = allowed
 	return nil
+}
+
+// whatsappSchemaPattern limits store schema names to safe identifiers: the name
+// is interpolated as a quoted SQL identifier by the connector.
+var whatsappSchemaPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
+// ValidateWhatsApp validates and resolves the WhatsApp connector settings. It
+// is called by the connector and pair commands, not by the gateway.
+func (c *Config) ValidateWhatsApp() error {
+	w := &c.WhatsApp
+	w.AccountID = strings.TrimSpace(w.AccountID)
+	if w.AccountID == "" {
+		w.AccountID = "wa:main"
+	}
+	parts := strings.SplitN(w.AccountID, ":", 2)
+	if len(parts) != 2 || parts[0] != "wa" || parts[1] == "" {
+		return errors.New("whatsapp.account_id: want wa:<account>")
+	}
+
+	if err := validateListen(w.GRPCListen); err != nil {
+		return fmt.Errorf("whatsapp.grpc_listen: %w", err)
+	}
+
+	w.StoreSchema = strings.TrimSpace(w.StoreSchema)
+	if w.StoreSchema == "" {
+		w.StoreSchema = "wa_store"
+	}
+	if !whatsappSchemaPattern.MatchString(w.StoreSchema) {
+		return errors.New("whatsapp.store_schema: must be a lowercase SQL identifier")
+	}
+	storeDSN, err := resolveOptionalSecret(w.StoreDSN, w.StoreDSNFile, "whatsapp.store_dsn")
+	if err != nil {
+		return err
+	}
+	if storeDSN == "" {
+		storeDSN = c.Database.URL
+	}
+	storeURL, err := withSearchPath(storeDSN, w.StoreSchema)
+	if err != nil {
+		return fmt.Errorf("whatsapp.store_dsn: %w", err)
+	}
+	w.StoreURL = storeURL
+
+	syncTimeout, err := time.ParseDuration(w.PairSyncTimeout)
+	if err != nil {
+		return fmt.Errorf("whatsapp.pair_sync_timeout: %w", err)
+	}
+	if syncTimeout < 0 || syncTimeout > 30*time.Minute {
+		return errors.New("whatsapp.pair_sync_timeout: must be between 0 and 30m")
+	}
+	w.PairSyncTimeoutDuration = syncTimeout
+
+	allowed := make([]string, 0, len(w.SendAllowlist))
+	for _, chatID := range w.SendAllowlist {
+		chatID = strings.TrimSpace(chatID)
+		if chatID == "" {
+			continue
+		}
+		if !strings.HasPrefix(chatID, w.AccountID+":") || len(chatID) == len(w.AccountID)+1 {
+			return fmt.Errorf("whatsapp.send_allowlist: %q does not belong to account %q", chatID, w.AccountID)
+		}
+		allowed = append(allowed, chatID)
+	}
+	w.SendAllowlist = allowed
+	return nil
+}
+
+// withSearchPath forces the search_path of a Postgres URL to schema so the
+// whatsmeow tables are created in and read from that schema.
+func withSearchPath(raw, schema string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", errors.New("must be a valid postgres:// URL")
+	}
+	switch parsed.Scheme {
+	case "postgres", "postgresql":
+	default:
+		return "", errors.New("must use the postgres:// or postgresql:// scheme")
+	}
+	if parsed.Host == "" {
+		return "", errors.New("must include a host")
+	}
+	query := parsed.Query()
+	query.Set("search_path", schema)
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
+
+func resolveOptionalSecret(value, path, name string) (string, error) {
+	value, path = strings.TrimSpace(value), strings.TrimSpace(path)
+	if value == "" && path == "" {
+		return "", nil
+	}
+	return resolveSecret(value, path, name)
 }
 
 func resolveSecret(value, path, name string) (string, error) {
