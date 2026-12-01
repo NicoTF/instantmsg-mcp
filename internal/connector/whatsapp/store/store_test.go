@@ -1,0 +1,389 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
+	"github.com/NicoTF/instantmsg-mcp/internal/connector/whatsapp"
+	wastore "github.com/NicoTF/instantmsg-mcp/internal/connector/whatsapp/store"
+	"github.com/NicoTF/instantmsg-mcp/internal/db"
+	"github.com/NicoTF/instantmsg-mcp/internal/dbtest"
+)
+
+const (
+	testAccount = "wa:test"
+	aliceJID    = "393331234567@s.whatsapp.net"
+	groupJID    = "120363000000000000@g.us"
+	channelJID  = "120363000000000001@newsletter"
+	aliceLID    = "123456789@lid"
+)
+
+var baseTime = time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)
+
+func setup(t *testing.T) (*pgxpool.Pool, *wastore.Store) {
+	t.Helper()
+	dsn := os.Getenv("MSGMCP_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set MSGMCP_TEST_DATABASE_URL to run WhatsApp store integration tests")
+	}
+	dbtest.Lock(t, dsn)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := db.Migrate(ctx, dsn, logger); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	pool, err := db.Open(ctx, dsn, 4)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `TRUNCATE accounts, whatsapp_chats, whatsapp_chat_aliases,
+		whatsapp_messages, connector_outbox, connector_event_cursors,
+		connector_send_results CASCADE`); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	st := wastore.New(pool, testAccount)
+	if err := st.EnsureAccount(ctx); err != nil {
+		t.Fatalf("EnsureAccount: %v", err)
+	}
+	return pool, st
+}
+
+func chatSeed(nativeJID string, kind connectorv1.ChatKind, title string) wastore.ChatSeed {
+	return wastore.ChatSeed{NativeJID: nativeJID, Kind: kind, Title: title}
+}
+
+func messageRecord(nativeJID, nativeID string, timestamp time.Time) wastore.MessageRecord {
+	return wastore.MessageRecord{
+		Chat:      chatSeed(nativeJID, connectorv1.ChatKind_CHAT_KIND_DIRECT, "Alice"),
+		NativeID:  nativeID,
+		SenderID:  testAccount + ":" + nativeJID,
+		Timestamp: timestamp,
+		Direction: connectorv1.Direction_DIRECTION_INCOMING,
+		Kind:      connectorv1.MessageKind_MESSAGE_KIND_TEXT,
+		Text:      "hello " + nativeID,
+		Payload:   []byte{0x01, 0x02},
+		Raw:       []byte(`{"chat":"x"}`),
+	}
+}
+
+func countEvents(t *testing.T, pool *pgxpool.Pool, eventType string) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(context.Background(), `
+		SELECT count(*) FROM connector_outbox WHERE account_id = $1 AND event_type = $2`,
+		testAccount, eventType).Scan(&count); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	return count
+}
+
+func TestIngestMessageIdempotent(t *testing.T) {
+	pool, st := setup(t)
+	ctx := context.Background()
+
+	first := messageRecord(aliceJID, "M1", baseTime)
+	first.Chat.UnreadDelta = 1
+	inserted, err := st.IngestMessage(ctx, first)
+	if err != nil {
+		t.Fatalf("IngestMessage: %v", err)
+	}
+	if !inserted {
+		t.Fatal("first ingest did not insert")
+	}
+	if inserted, err := st.IngestMessage(ctx, first); err != nil || inserted {
+		t.Fatalf("duplicate ingest = %v, %v", inserted, err)
+	}
+	if got := countEvents(t, pool, "message.new"); got != 1 {
+		t.Fatalf("message.new events = %d, want 1", got)
+	}
+	if got := countEvents(t, pool, "chat.updated"); got != 1 {
+		t.Fatalf("chat.updated events = %d, want 1", got)
+	}
+
+	second := messageRecord(aliceJID, "M2", baseTime.Add(time.Minute))
+	second.Chat.UnreadDelta = 1
+	second.Chat.Title = ""
+	if inserted, err := st.IngestMessage(ctx, second); err != nil || !inserted {
+		t.Fatalf("second ingest = %v, %v", inserted, err)
+	}
+
+	chats, next, err := st.ListChats(ctx, wastore.ListChatsOptions{})
+	if err != nil || next != "" {
+		t.Fatalf("ListChats = %v, %v", next, err)
+	}
+	if len(chats) != 1 {
+		t.Fatalf("chats = %d", len(chats))
+	}
+	chat := chats[0]
+	if chat.GetId() != testAccount+":"+aliceJID || chat.GetUnread() != 2 || chat.GetTitle() != "Alice" {
+		t.Fatalf("chat = %+v", chat)
+	}
+	if !chat.GetLastMessageAt().AsTime().Equal(baseTime.Add(time.Minute)) {
+		t.Fatalf("last message at = %v", chat.GetLastMessageAt().AsTime())
+	}
+
+	if _, _, err := st.GetChat(ctx, testAccount+":missing@s.whatsapp.net"); !errors.Is(err, wastore.ErrChatNotFound) {
+		t.Fatalf("GetChat missing = %v", err)
+	}
+
+	messages, next, err := st.ListMessages(ctx, wastore.ListMessagesOptions{ChatID: chat.GetId(), Limit: 1})
+	if err != nil || len(messages) != 1 || messages[0].GetText() != "hello M2" || next == "" {
+		t.Fatalf("first page = %+v, next %q, %v", messages, next, err)
+	}
+	if messages[0].GetChatId() != chat.GetId() || messages[0].GetId() != chat.GetId()+"#M2" {
+		t.Fatalf("message ids = %q, %q", messages[0].GetChatId(), messages[0].GetId())
+	}
+	older, next, err := st.ListMessages(ctx, wastore.ListMessagesOptions{ChatID: chat.GetId(), Limit: 1, Cursor: next})
+	if err != nil || len(older) != 1 || older[0].GetText() != "hello M1" || next != "" {
+		t.Fatalf("second page = %+v, next %q, %v", older, next, err)
+	}
+
+	after := baseTime.Add(30 * time.Second)
+	filtered, _, err := st.ListMessages(ctx, wastore.ListMessagesOptions{ChatID: chat.GetId(), After: &after})
+	if err != nil || len(filtered) != 1 || filtered[0].GetId() != chat.GetId()+"#M2" {
+		t.Fatalf("after filter = %+v, %v", filtered, err)
+	}
+	before := baseTime.Add(30 * time.Second)
+	filtered, _, err = st.ListMessages(ctx, wastore.ListMessagesOptions{ChatID: chat.GetId(), Before: &before})
+	if err != nil || len(filtered) != 1 || filtered[0].GetId() != chat.GetId()+"#M1" {
+		t.Fatalf("before filter = %+v, %v", filtered, err)
+	}
+}
+
+func TestChatFiltersAndPagination(t *testing.T) {
+	_, st := setup(t)
+	ctx := context.Background()
+
+	seeds := []wastore.ChatSeed{
+		{NativeJID: aliceJID, Kind: connectorv1.ChatKind_CHAT_KIND_DIRECT, Title: "Alice", LastMessageAt: baseTime.Add(3 * time.Minute)},
+		{NativeJID: groupJID, Kind: connectorv1.ChatKind_CHAT_KIND_GROUP, Title: "Team", LastMessageAt: baseTime.Add(2 * time.Minute)},
+		{NativeJID: channelJID, Kind: connectorv1.ChatKind_CHAT_KIND_CHANNEL, Title: "News", LastMessageAt: baseTime.Add(time.Minute)},
+	}
+	for _, seed := range seeds {
+		if _, err := st.EnsureChat(ctx, seed); err != nil {
+			t.Fatalf("EnsureChat: %v", err)
+		}
+	}
+	unread := int32(3)
+	if _, err := st.EnsureChat(ctx, wastore.ChatSeed{NativeJID: aliceJID, Kind: connectorv1.ChatKind_CHAT_KIND_DIRECT, UnreadDelta: unread}); err != nil {
+		t.Fatalf("increment unread: %v", err)
+	}
+
+	chats, _, err := st.ListChats(ctx, wastore.ListChatsOptions{Query: "tea"})
+	if err != nil || len(chats) != 1 || chats[0].GetTitle() != "Team" {
+		t.Fatalf("query filter = %+v, %v", chats, err)
+	}
+	chats, _, err = st.ListChats(ctx, wastore.ListChatsOptions{Kind: connectorv1.ChatKind_CHAT_KIND_CHANNEL})
+	if err != nil || len(chats) != 1 || chats[0].GetId() != testAccount+":"+channelJID {
+		t.Fatalf("kind filter = %+v, %v", chats, err)
+	}
+	chats, _, err = st.ListChats(ctx, wastore.ListChatsOptions{UnreadOnly: true})
+	if err != nil || len(chats) != 1 || chats[0].GetUnread() != 3 {
+		t.Fatalf("unread filter = %+v, %v", chats, err)
+	}
+
+	page, next, err := st.ListChats(ctx, wastore.ListChatsOptions{Limit: 2})
+	if err != nil || len(page) != 2 || next == "" {
+		t.Fatalf("page 1 = %+v, %q, %v", page, next, err)
+	}
+	if page[0].GetId() != testAccount+":"+aliceJID || page[1].GetId() != testAccount+":"+groupJID {
+		t.Fatalf("page 1 order = %v, %v", page[0].GetId(), page[1].GetId())
+	}
+	page, next, err = st.ListChats(ctx, wastore.ListChatsOptions{Limit: 2, Cursor: next})
+	if err != nil || len(page) != 1 || next != "" || page[0].GetId() != testAccount+":"+channelJID {
+		t.Fatalf("page 2 = %+v, %q, %v", page, next, err)
+	}
+	if _, _, err := st.ListChats(ctx, wastore.ListChatsOptions{Cursor: "not-a-cursor"}); !errors.Is(err, wastore.ErrInvalidCursor) {
+		t.Fatalf("invalid cursor = %v", err)
+	}
+}
+
+func TestIngestEditAndDeletion(t *testing.T) {
+	pool, st := setup(t)
+	ctx := context.Background()
+
+	if _, err := st.IngestMessage(ctx, messageRecord(aliceJID, "M1", baseTime)); err != nil {
+		t.Fatalf("IngestMessage: %v", err)
+	}
+	edit := messageRecord(aliceJID, "M1", baseTime.Add(time.Minute))
+	edit.Text = "edited"
+	edit.Kind = connectorv1.MessageKind_MESSAGE_KIND_TEXT
+	edit.EditedAt = baseTime.Add(time.Minute)
+	if err := st.IngestEdit(ctx, edit); err != nil {
+		t.Fatalf("IngestEdit: %v", err)
+	}
+	if err := st.IngestEdit(ctx, edit); err != nil {
+		t.Fatalf("second IngestEdit: %v", err)
+	}
+	if got := countEvents(t, pool, "message.edited"); got != 2 {
+		t.Fatalf("message.edited events = %d", got)
+	}
+	chatID := testAccount + ":" + aliceJID
+	messages, _, err := st.ListMessages(ctx, wastore.ListMessagesOptions{ChatID: chatID})
+	if err != nil || len(messages) != 1 || messages[0].GetText() != "edited" || messages[0].GetEditedAt() == nil {
+		t.Fatalf("edited messages = %+v, %v", messages, err)
+	}
+
+	if err := st.IngestDeletion(ctx, chatSeed(aliceJID, connectorv1.ChatKind_CHAT_KIND_DIRECT, ""), "M1"); err != nil {
+		t.Fatalf("IngestDeletion: %v", err)
+	}
+	messages, _, err = st.ListMessages(ctx, wastore.ListMessagesOptions{ChatID: chatID})
+	if err != nil || len(messages) != 1 || !messages[0].GetDeleted() || messages[0].GetText() != "" {
+		t.Fatalf("deleted messages = %+v, %v", messages, err)
+	}
+	if got := countEvents(t, pool, "message.deleted"); got != 1 {
+		t.Fatalf("message.deleted events = %d", got)
+	}
+}
+
+func TestAliasesPreventChatSplit(t *testing.T) {
+	_, st := setup(t)
+	ctx := context.Background()
+
+	lidNative := aliceLID
+	if _, err := st.IngestMessage(ctx, wastore.MessageRecord{
+		Chat:      chatSeed(lidNative, connectorv1.ChatKind_CHAT_KIND_DIRECT, "Alice LID"),
+		NativeID:  "M1",
+		Timestamp: baseTime,
+		Direction: connectorv1.Direction_DIRECTION_INCOMING,
+		Kind:      connectorv1.MessageKind_MESSAGE_KIND_TEXT,
+		Text:      "from lid",
+	}); err != nil {
+		t.Fatalf("IngestMessage lid: %v", err)
+	}
+	native, found, err := st.ResolveChatJID(ctx, []string{aliceJID, lidNative}, aliceJID)
+	if err != nil || !found || native != lidNative {
+		t.Fatalf("ResolveChatJID = %q, %v, %v", native, found, err)
+	}
+	if _, err := st.EnsureChat(ctx, wastore.ChatSeed{
+		NativeJID: lidNative,
+		Kind:      connectorv1.ChatKind_CHAT_KIND_DIRECT,
+		Aliases:   []string{aliceJID},
+	}); err != nil {
+		t.Fatalf("add alias: %v", err)
+	}
+	chats, _, err := st.ListChats(ctx, wastore.ListChatsOptions{})
+	if err != nil || len(chats) != 1 {
+		t.Fatalf("chats = %+v, %v", chats, err)
+	}
+	native, found, err = st.ResolveChatJID(ctx, []string{aliceJID}, aliceJID)
+	if err != nil || !found || native != lidNative {
+		t.Fatalf("ResolveChatJID phone alias = %q, %v, %v", native, found, err)
+	}
+}
+
+func TestResetUnreadAndMarkReadCandidates(t *testing.T) {
+	_, st := setup(t)
+	ctx := context.Background()
+
+	chatID := testAccount + ":" + groupJID
+	alice := messageRecord(groupJID, "M1", baseTime)
+	alice.Chat.Kind = connectorv1.ChatKind_CHAT_KIND_GROUP
+	alice.Chat.UnreadDelta = 1
+	alice.SenderID = testAccount + ":" + aliceJID
+	if _, err := st.IngestMessage(ctx, alice); err != nil {
+		t.Fatalf("IngestMessage alice: %v", err)
+	}
+	bob := messageRecord(groupJID, "M2", baseTime.Add(time.Minute))
+	bob.Chat.Kind = connectorv1.ChatKind_CHAT_KIND_GROUP
+	bob.Chat.UnreadDelta = 1
+	bob.SenderID = testAccount + ":393339999999@s.whatsapp.net"
+	if _, err := st.IngestMessage(ctx, bob); err != nil {
+		t.Fatalf("IngestMessage bob: %v", err)
+	}
+
+	groups, err := st.MarkReadCandidates(ctx, chatID, nil, 100)
+	if err != nil || len(groups) != 2 {
+		t.Fatalf("MarkReadCandidates = %+v, %v", groups, err)
+	}
+	if len(groups[0].NativeIDs) != 1 || groups[0].NativeIDs[0] != "M2" {
+		t.Fatalf("first group = %+v", groups[0])
+	}
+	upTo := baseTime
+	groups, err = st.MarkReadCandidates(ctx, chatID, &upTo, 100)
+	if err != nil || len(groups) != 1 || groups[0].NativeIDs[0] != "M1" {
+		t.Fatalf("up-to groups = %+v, %v", groups, err)
+	}
+
+	chat, _, err := st.GetChat(ctx, chatID)
+	if err != nil {
+		t.Fatalf("GetChat: %v", err)
+	}
+	if chat.GetUnread() != 2 {
+		t.Fatalf("unread before reset = %d", chat.GetUnread())
+	}
+	if _, err := st.ResetUnread(ctx, chatID); err != nil {
+		t.Fatalf("ResetUnread: %v", err)
+	}
+	chat, _, err = st.GetChat(ctx, chatID)
+	if err != nil || chat.GetUnread() != 0 {
+		t.Fatalf("unread after reset = %d, %v", chat.GetUnread(), err)
+	}
+}
+
+func TestIngestReceipt(t *testing.T) {
+	pool, st := setup(t)
+	ctx := context.Background()
+	chatID := testAccount + ":" + aliceJID
+	if err := st.IngestReceipt(ctx, &connectorv1.Receipt{
+		ChatId:     chatID,
+		MessageIds: []string{chatID + "#M1"},
+		Type:       connectorv1.ReceiptType_RECEIPT_TYPE_READ,
+	}); err != nil {
+		t.Fatalf("IngestReceipt: %v", err)
+	}
+	if got := countEvents(t, pool, "receipt"); got != 1 {
+		t.Fatalf("receipt events = %d", got)
+	}
+}
+
+func TestEnsureSchemaAndAccountLock(t *testing.T) {
+	dsn := os.Getenv("MSGMCP_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set MSGMCP_TEST_DATABASE_URL to run WhatsApp store integration tests")
+	}
+	pool, _ := setup(t)
+	ctx := context.Background()
+
+	if err := wastore.EnsureSchema(ctx, dsn, "wa_test_schema"); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	var exists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'wa_test_schema')`).Scan(&exists); err != nil || !exists {
+		t.Fatalf("schema exists = %v, %v", exists, err)
+	}
+	if _, err := pool.Exec(ctx, `DROP SCHEMA wa_test_schema CASCADE`); err != nil {
+		t.Fatalf("drop schema: %v", err)
+	}
+	if err := wastore.EnsureSchema(ctx, dsn, "Bad Schema"); err == nil {
+		t.Fatal("EnsureSchema accepted an invalid identifier")
+	}
+
+	first, err := whatsapp.AcquireAccountLock(ctx, dsn, "wa:test-lock")
+	if err != nil {
+		t.Fatalf("AcquireAccountLock: %v", err)
+	}
+	if _, err := whatsapp.AcquireAccountLock(ctx, dsn, "wa:test-lock"); !errors.Is(err, whatsapp.ErrAccountLocked) {
+		t.Fatalf("second lock = %v", err)
+	}
+	if err := first.Close(ctx); err != nil {
+		t.Fatalf("release lock: %v", err)
+	}
+	second, err := whatsapp.AcquireAccountLock(ctx, dsn, "wa:test-lock")
+	if err != nil {
+		t.Fatalf("re-acquire lock: %v", err)
+	}
+	if err := second.Close(ctx); err != nil {
+		t.Fatalf("release second lock: %v", err)
+	}
+}

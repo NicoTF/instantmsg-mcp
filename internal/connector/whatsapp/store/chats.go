@@ -1,0 +1,380 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
+)
+
+// querier is the common surface of *pgxpool.Pool and pgx.Tx.
+type querier interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// ChatSeed describes the chat metadata observed alongside a message or event.
+type ChatSeed struct {
+	NativeJID string
+	Kind      connectorv1.ChatKind
+	Title     string
+	Archived  *bool
+	Muted     *bool
+	// UnreadSet is applied only when the chat row is created. History sync uses
+	// it because the phone reports the unread counter.
+	UnreadSet *int32
+	// UnreadDelta adjusts the unread counter for live incoming messages.
+	UnreadDelta int32
+	// LastMessageAt advances last_message_at when later than the stored value.
+	LastMessageAt time.Time
+	// Aliases are alternative JIDs of the same conversation (LID vs number).
+	Aliases []string
+}
+
+// ListChatsOptions filters and paginates the chat mirror.
+type ListChatsOptions struct {
+	Query      string
+	Kind       connectorv1.ChatKind
+	UnreadOnly bool
+	Limit      int
+	Cursor     string
+}
+
+type chatRow struct {
+	accountID     string
+	nativeJID     string
+	chatID        string
+	kind          string
+	title         string
+	unread        int32
+	lastMessageAt *time.Time
+	muted         bool
+	archived      bool
+}
+
+func (r chatRow) proto() *connectorv1.Chat {
+	chat := &connectorv1.Chat{
+		Id:        r.chatID,
+		AccountId: r.accountID,
+		Kind:      chatKindFromName(r.kind),
+		Title:     r.title,
+		Unread:    r.unread,
+		Muted:     r.muted,
+		Archived:  r.archived,
+	}
+	if r.lastMessageAt != nil {
+		chat.LastMessageAt = timestamppb.New(*r.lastMessageAt)
+	}
+	return chat
+}
+
+const chatColumns = `chat_id, native_jid, kind, title, unread, last_message_at, muted, archived`
+
+func scanChatRow(row pgx.Row) (chatRow, error) {
+	var out chatRow
+	err := row.Scan(&out.chatID, &out.nativeJID, &out.kind, &out.title, &out.unread,
+		&out.lastMessageAt, &out.muted, &out.archived)
+	return out, err
+}
+
+// ResolveChatJID returns the native JID of an already known chat when any of
+// the candidate JIDs (LID or phone number) is known. preferred is checked
+// first. It returns an empty string when the chat is unknown.
+func (s *Store) ResolveChatJID(ctx context.Context, candidates []string, preferred string) (string, bool, error) {
+	return resolveChatJID(ctx, s.pool, s.accountID, candidates, preferred)
+}
+
+func resolveChatJID(ctx context.Context, q querier, accountID string, candidates []string, preferred string) (string, bool, error) {
+	if len(candidates) == 0 {
+		return "", false, nil
+	}
+	var nativeJID string
+	err := q.QueryRow(ctx, `
+		SELECT c.native_jid
+		FROM whatsapp_chats c
+		WHERE c.account_id = $1
+		  AND (c.native_jid = ANY($2) OR EXISTS (
+			SELECT 1 FROM whatsapp_chat_aliases a
+			WHERE a.account_id = c.account_id AND a.chat_id = c.chat_id
+			  AND a.alias_jid = ANY($2)
+		  ))
+		ORDER BY CASE WHEN c.native_jid = $3 THEN 0 ELSE 1 END, c.native_jid
+		LIMIT 1`, accountID, candidates, preferred).Scan(&nativeJID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("resolve chat: %w", err)
+	}
+	return nativeJID, true, nil
+}
+
+// EnsureChat upserts a chat and emits chat.updated when its metadata changed.
+func (s *Store) EnsureChat(ctx context.Context, seed ChatSeed) (*connectorv1.Chat, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("ensure chat: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	chat, changed, err := s.upsertChatTx(ctx, tx, seed)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		if err := s.outbox.AppendWith(ctx, tx, chatUpdatedEvent(chat)); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("ensure chat: commit: %w", err)
+	}
+	return chat, nil
+}
+
+// upsertChatTx writes the chat row inside tx and reports whether a chat.updated
+// event should be emitted.
+func (s *Store) upsertChatTx(ctx context.Context, tx pgx.Tx, seed ChatSeed) (*connectorv1.Chat, bool, error) {
+	if seed.NativeJID == "" {
+		return nil, false, errors.New("upsert chat: native jid is required")
+	}
+	candidates := make([]string, 0, len(seed.Aliases)+1)
+	candidates = append(candidates, seed.NativeJID)
+	candidates = append(candidates, seed.Aliases...)
+	nativeJID, _, err := resolveChatJID(ctx, tx, s.accountID, candidates, seed.NativeJID)
+	if err != nil {
+		return nil, false, err
+	}
+	if nativeJID == "" {
+		nativeJID = seed.NativeJID
+	}
+	chatID := ChatID(s.accountID, nativeJID)
+
+	previous, err := scanChatRow(tx.QueryRow(ctx, `
+		SELECT `+chatColumns+` FROM whatsapp_chats
+		WHERE account_id = $1 AND chat_id = $2`, s.accountID, chatID))
+	created := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !created {
+		return nil, false, fmt.Errorf("upsert chat: read existing: %w", err)
+	}
+
+	kind := seed.Kind
+	if kind == connectorv1.ChatKind_CHAT_KIND_UNSPECIFIED {
+		kind = connectorv1.ChatKind_CHAT_KIND_DIRECT
+		if !created {
+			kind = chatKindFromName(previous.kind)
+		}
+	}
+	title := seed.Title
+	if title == "" && !created {
+		title = previous.title
+	}
+	var unread int32
+	if created {
+		switch {
+		case seed.UnreadSet != nil && *seed.UnreadSet > 0:
+			unread = *seed.UnreadSet
+		case seed.UnreadDelta > 0:
+			unread = seed.UnreadDelta
+		}
+	} else {
+		unread = previous.unread + seed.UnreadDelta
+		if unread < 0 {
+			unread = 0
+		}
+	}
+	var lastMessageAt *time.Time
+	if !created {
+		lastMessageAt = previous.lastMessageAt
+	}
+	if !seed.LastMessageAt.IsZero() && (lastMessageAt == nil || seed.LastMessageAt.After(*lastMessageAt)) {
+		value := seed.LastMessageAt.UTC()
+		lastMessageAt = &value
+	}
+	muted, archived := false, false
+	if !created {
+		muted, archived = previous.muted, previous.archived
+	}
+	if seed.Muted != nil {
+		muted = *seed.Muted
+	}
+	if seed.Archived != nil {
+		archived = *seed.Archived
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO whatsapp_chats
+			(account_id, chat_id, native_jid, kind, title, unread, last_message_at, muted, archived)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (account_id, chat_id) DO UPDATE
+		SET kind = EXCLUDED.kind,
+		    title = EXCLUDED.title,
+		    unread = EXCLUDED.unread,
+		    last_message_at = EXCLUDED.last_message_at,
+		    muted = EXCLUDED.muted,
+		    archived = EXCLUDED.archived,
+		    updated_at = now()`,
+		s.accountID, chatID, nativeJID, chatKindName(kind), title, unread,
+		lastMessageAt, muted, archived); err != nil {
+		return nil, false, fmt.Errorf("upsert chat: %w", err)
+	}
+
+	aliasSet := make(map[string]struct{}, len(candidates))
+	for _, alias := range candidates {
+		if alias == "" {
+			continue
+		}
+		if _, exists := aliasSet[alias]; exists {
+			continue
+		}
+		aliasSet[alias] = struct{}{}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO whatsapp_chat_aliases (account_id, alias_jid, chat_id)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (account_id, alias_jid) DO NOTHING`,
+			s.accountID, alias, chatID); err != nil {
+			return nil, false, fmt.Errorf("upsert chat alias: %w", err)
+		}
+	}
+
+	row := chatRow{
+		accountID:     s.accountID,
+		nativeJID:     nativeJID,
+		chatID:        chatID,
+		kind:          chatKindName(kind),
+		title:         title,
+		unread:        unread,
+		lastMessageAt: lastMessageAt,
+		muted:         muted,
+		archived:      archived,
+	}
+	changed := created || title != previous.title || row.kind != previous.kind ||
+		muted != previous.muted || archived != previous.archived
+	return row.proto(), changed, nil
+}
+
+// ListChats returns one page of chats, newest activity first.
+func (s *Store) ListChats(ctx context.Context, opts ListChatsOptions) ([]*connectorv1.Chat, string, error) {
+	limit := validatePageSize(opts.Limit)
+	cursor, err := decodeCursor(opts.Cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	var cursorAt *time.Time
+	var cursorID string
+	if cursor != nil {
+		value := cursor.time()
+		cursorAt = &value
+		cursorID = cursor.I
+	}
+	kindFilter := ""
+	if opts.Kind != connectorv1.ChatKind_CHAT_KIND_UNSPECIFIED {
+		kindFilter = chatKindName(opts.Kind)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+chatColumns+`
+		FROM whatsapp_chats
+		WHERE account_id = $1
+		  AND ($2 = '' OR strpos(lower(title), lower($2)) > 0)
+		  AND ($3 = '' OR kind = $3)
+		  AND (NOT $4 OR unread > 0)
+		  AND ($5::timestamptz IS NULL OR
+		       (COALESCE(last_message_at, to_timestamp(0)), chat_id) < ($5, $6))
+		ORDER BY COALESCE(last_message_at, to_timestamp(0)) DESC, chat_id DESC
+		LIMIT $7`,
+		s.accountID, opts.Query, kindFilter, opts.UnreadOnly, cursorAt, cursorID, limit+1)
+	if err != nil {
+		return nil, "", fmt.Errorf("list chats: %w", err)
+	}
+	defer rows.Close()
+
+	chats := make([]*connectorv1.Chat, 0, limit+1)
+	var scanned []chatRow
+	for rows.Next() {
+		row, err := scanChatRow(rows)
+		if err != nil {
+			return nil, "", fmt.Errorf("scan chat: %w", err)
+		}
+		row.accountID = s.accountID
+		scanned = append(scanned, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", fmt.Errorf("iterate chats: %w", err)
+	}
+
+	next := ""
+	if len(scanned) > limit {
+		last := scanned[limit-1]
+		at := time.Unix(0, 0).UTC()
+		if last.lastMessageAt != nil {
+			at = *last.lastMessageAt
+		}
+		next = encodeCursor(at, last.chatID)
+		scanned = scanned[:limit]
+	}
+	for i := range scanned {
+		chats = append(chats, scanned[i].proto())
+	}
+	return chats, next, nil
+}
+
+// GetChat returns one chat from the mirror.
+func (s *Store) GetChat(ctx context.Context, chatID string) (*connectorv1.Chat, string, error) {
+	row, err := scanChatRow(s.pool.QueryRow(ctx, `
+		SELECT `+chatColumns+` FROM whatsapp_chats
+		WHERE account_id = $1 AND chat_id = $2`, s.accountID, chatID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", ErrChatNotFound
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("get chat: %w", err)
+	}
+	row.accountID = s.accountID
+	return row.proto(), row.nativeJID, nil
+}
+
+// ResetUnread marks a chat as read locally and emits chat.updated.
+func (s *Store) ResetUnread(ctx context.Context, chatID string) (*connectorv1.Chat, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reset unread: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	row, err := scanChatRow(tx.QueryRow(ctx, `
+		UPDATE whatsapp_chats SET unread = 0, updated_at = now()
+		WHERE account_id = $1 AND chat_id = $2
+		RETURNING `+chatColumns, s.accountID, chatID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrChatNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reset unread: %w", err)
+	}
+	row.accountID = s.accountID
+	chat := row.proto()
+	if err := s.outbox.AppendWith(ctx, tx, chatUpdatedEvent(chat)); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("reset unread: commit: %w", err)
+	}
+	return chat, nil
+}
+
+func chatUpdatedEvent(chat *connectorv1.Chat) *connectorv1.Event {
+	return &connectorv1.Event{
+		Type: connectorv1.EventType_EVENT_TYPE_CHAT_UPDATED,
+		Payload: &connectorv1.Event_ChatUpdated{
+			ChatUpdated: &connectorv1.ChatUpdate{Chat: chat},
+		},
+	}
+}
