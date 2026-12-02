@@ -19,7 +19,10 @@ import (
 	"github.com/NicoTF/instantmsg-mcp/internal/connector/fake"
 	"github.com/NicoTF/instantmsg-mcp/internal/db"
 	"github.com/NicoTF/instantmsg-mcp/internal/gateway"
+	"github.com/NicoTF/instantmsg-mcp/internal/ingest"
+	"github.com/NicoTF/instantmsg-mcp/internal/media"
 	"github.com/NicoTF/instantmsg-mcp/internal/policy"
+	"github.com/NicoTF/instantmsg-mcp/internal/store"
 	"github.com/NicoTF/instantmsg-mcp/pkg/connectorsdk"
 )
 
@@ -36,6 +39,10 @@ func runGateway(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
+	if cfg.Gateway.IngestEnabled && cfg.Database.MaxConns < 2 {
+		logger.Error("database.max_conns must be at least 2 while the ingester is enabled (set gateway.ingest_enabled=false to disable it)")
+		return 1
+	}
 	pool, err := db.Open(ctx, cfg.Database.URL, cfg.Database.MaxConns)
 	if err != nil {
 		logger.Error("open database", "error", err)
@@ -83,11 +90,19 @@ func runGateway(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
+	messageStore := store.New(pool)
+	mediaCache, err := media.New(cfg.Gateway.MediaCacheDir, cfg.Gateway.MediaCacheBytes)
+	if err != nil {
+		logger.Error("open media cache", "dir", cfg.Gateway.MediaCacheDir, "error", err)
+		return 1
+	}
+
 	server := gateway.New(gateway.Config{
-		Listen:          cfg.Gateway.Listen,
-		PublicURL:       cfg.Gateway.PublicURL,
-		ShutdownTimeout: cfg.Gateway.Shutdown,
-		OAuth:           oauthMetadata,
+		Listen:              cfg.Gateway.Listen,
+		PublicURL:           cfg.Gateway.PublicURL,
+		ShutdownTimeout:     cfg.Gateway.Shutdown,
+		MaxRequestBodyBytes: cfg.Gateway.MaxRequestBodyBytes,
+		OAuth:               oauthMetadata,
 	}, logger, gateway.Dependencies{
 		Pinger:        pool,
 		Connectors:    runtime.registry,
@@ -96,8 +111,30 @@ func runGateway(ctx context.Context, args []string, stderr io.Writer) int {
 		Limits:        policy.NewLimiter(pool),
 		Audit:         audit.NewStore(pool),
 		Confirmations: confirmations,
-		Now:           time.Now,
+		Messages:      messageStore,
+		Media:         mediaCache,
+		MediaConfig: gateway.MediaConfig{
+			InlineMaxBytes:   cfg.Gateway.MediaInlineBytes,
+			UploadMaxBytes:   cfg.Gateway.MediaUploadBytes,
+			DownloadMaxBytes: cfg.Gateway.MediaDownloadBytes,
+			ResourceMaxBytes: cfg.Gateway.MediaResourceBytes,
+		},
+		Now: time.Now,
 	})
+
+	if cfg.Gateway.IngestEnabled {
+		ingester := ingest.New(pool, runtime.registry, ingest.Options{
+			Logger:              logger,
+			Notifier:            server.Notifier(),
+			ContactSyncInterval: cfg.Gateway.ContactSyncDuration,
+		})
+		go func() {
+			if err := ingester.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("gateway ingester stopped", "error", err)
+			}
+		}()
+		logger.Info("gateway ingester started", "contact_sync_interval", cfg.Gateway.ContactSyncDuration)
+	}
 
 	if err := server.Run(ctx); err != nil {
 		logger.Error("gateway stopped with error", "error", err)
