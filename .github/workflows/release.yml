@@ -1,0 +1,188 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+env:
+  GO_VERSION: "1.26.11"
+  REGISTRY: ghcr.io
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Build and test
+        run: |
+          go build ./...
+          go test -race -count=1 ./...
+
+  image:
+    name: Publish signed multi-arch image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [verify]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Normalize image name
+        id: image
+        run: echo "name=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - name: Build timestamp
+        id: date
+        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            DATE=${{ steps.date.outputs.date }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign the image digest
+        run: |
+          cosign sign --yes \
+            "${{ env.REGISTRY }}/${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}"
+
+  binaries:
+    name: Build ${{ matrix.os }}/${{ matrix.arch }} binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+          - os: linux
+            arch: arm64
+          - os: darwin
+            arch: amd64
+          - os: darwin
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Build archive
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          VERSION: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          version="${VERSION#v}"
+          name="msgmcp_${version}_${GOOS}_${GOARCH}"
+          mkdir -p "dist/$name"
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+            -ldflags "-s -w \
+              -X github.com/NicoTF/instantmsg-mcp/internal/version.Version=${VERSION} \
+              -X github.com/NicoTF/instantmsg-mcp/internal/version.Commit=${COMMIT} \
+              -X github.com/NicoTF/instantmsg-mcp/internal/version.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -o "dist/$name/msgmcp" ./cmd/msgmcp
+          cp README.md SECURITY.md "dist/$name/"
+          cp -R docs "dist/$name/docs"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -rf "dist/$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: dist
+          format: spdx-json
+          output-file: dist/msgmcp_${{ matrix.os }}_${{ matrix.arch }}.sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msgmcp-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [image, binaries]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: msgmcp-*
+          path: dist
+          merge-multiple: true
+      - name: Merge checksums
+        run: |
+          set -eu
+          find dist -name '*.sha256' -print0 | xargs -0 cat | sort -k2 > dist/checksums.txt
+          rm -f dist/*.sha256
+          (cd dist && sha256sum -c checksums.txt --ignore-missing)
+          (cd dist && sha256sum checksums.txt > checksums.txt.sha256)
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign checksums
+        run: |
+          cosign sign-blob --yes \
+            --output-signature dist/checksums.txt.sig \
+            --output-certificate dist/checksums.txt.pem \
+            dist/checksums.txt
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --verify-tag \
+            --generate-notes \
+            --title "msgmcp ${{ github.ref_name }}" \
+            dist/*.tar.gz \
+            dist/*.sbom.spdx.json \
+            dist/checksums.txt \
+            dist/checksums.txt.sha256 \
+            dist/checksums.txt.sig \
+            dist/checksums.txt.pem
