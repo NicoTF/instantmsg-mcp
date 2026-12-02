@@ -314,6 +314,10 @@ func (r *Runtime) capabilities() map[string]any {
 
 // AccountCapabilities returns the capabilities persisted for an account mode.
 func AccountCapabilities(mode string) map[string]any {
+	maxUpload := 2000
+	if mode == "bot" {
+		maxUpload = 50
+	}
 	return map[string]any{
 		"history_fetch":  mode == "user",
 		"edit":           false,
@@ -321,7 +325,7 @@ func AccountCapabilities(mode string) map[string]any {
 		"reactions":      false,
 		"read_receipts":  true,
 		"typing":         false,
-		"max_upload_mb":  0,
+		"max_upload_mb":  maxUpload,
 		"formatting":     []string{"markdown"},
 	}
 }

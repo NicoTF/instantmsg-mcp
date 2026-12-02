@@ -68,9 +68,14 @@ func NewService(accountID, mode string, allowlist []string, runtime *Runtime, lo
 
 // Describe implements ConnectorService.
 func (s *Service) Describe(context.Context, *connectorv1.DescribeRequest) (*connectorv1.DescribeResponse, error) {
+	maxUpload := uint32(2000)
+	if s.mode == "bot" {
+		maxUpload = 50
+	}
 	capabilities := &connectorv1.Capabilities{
 		HistoryFetch: s.mode == "user",
 		ReadReceipts: true,
+		MaxUploadMb:  maxUpload,
 		Formatting:   []connectorv1.Formatting{connectorv1.Formatting_FORMATTING_MARKDOWN},
 	}
 	return &connectorv1.DescribeResponse{Account: &connectorv1.AccountInfo{
@@ -251,8 +256,8 @@ func (s *Service) Send(ctx context.Context, req *connectorv1.SendRequest) (*conn
 	if !s.isAllowed(chatRef.String()) {
 		return nil, permissionDenied("recipient is not in the send allowlist")
 	}
-	if req.GetText() == nil {
-		return nil, capabilityUnsupported("only text messages are supported in M2")
+	if req.GetText() == nil && req.GetMedia() == nil {
+		return nil, capabilityUnsupported("text or media content is required")
 	}
 	if strings.TrimSpace(req.GetIdempotencyKey()) == "" {
 		return nil, invalidArgument("idempotency_key is required")
@@ -284,6 +289,9 @@ func (s *Service) Send(ctx context.Context, req *connectorv1.SendRequest) (*conn
 			return nil, invalidArgument(err.Error())
 		}
 	}
+	if req.GetMedia() != nil {
+		return s.sendMediaMessage(ctx, req, chatRef, peer, replyID)
+	}
 	text, entities, err := formatOutgoing(ctx, s.runtime.Peers(), req.GetText().GetBody(), req.GetText().GetFormatting(), req.GetText().GetMentionIds())
 	if err != nil {
 		return nil, err
@@ -313,6 +321,8 @@ func (s *Service) Send(ctx context.Context, req *connectorv1.SendRequest) (*conn
 	if err != nil || sent == nil {
 		return nil, status.Error(codes.Internal, "could not decode telegram send result")
 	}
+	sent.Out = true
+	_ = s.runtime.normalizer.newMessage(ctx, sent)
 	result := &connectorv1.SendResult{
 		MessageId: MessageID(chatRef, nativeID),
 		NativeId:  fmt.Sprintf("%d", nativeID),
