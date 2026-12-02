@@ -698,7 +698,10 @@ La suite di conformità è fissata a `0.2.0-alpha.12`, l'unica linea che support
   integrazione di audit e limiter;
 - la suite di conformità MCP selezionata;
 - `govulncheck`;
-- build multi-arch `linux/amd64,linux/arm64` dell'immagine (senza push).
+- build dell'immagine in due job paralleli, uno per piattaforma
+  (`linux/amd64` e `linux/arm64`, senza push), ciascuno con la propria cache
+  GHA: un runner saturo o interrotto non trascina più giù entrambe le
+  architetture.
 
 ## Fuori da M5
 
