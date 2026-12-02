@@ -5,21 +5,37 @@ unico set di tool, mentre connettori isolati gestiscono WhatsApp e Telegram.
 Il piano tecnico completo, con architettura, sicurezza e roadmap, è in
 [PLAN.md](PLAN.md).
 
-**Stato: M5 (sicurezza di produzione) completata.** Il gateway MCP stateless, il
-contratto gRPC, lo schema Postgres, l'immagine distroless e `docker compose`
-esistono da M0/M1. M2 ha aggiunto il connettore Telegram (login utente o bot,
-sessione cifrata su Postgres, update manager con stato persistente, outbox,
-`FetchHistory`, invio testo, `MarkRead`, flood-wait). M3 ha aggiunto il
-connettore WhatsApp basato su whatsmeow: pairing da CLI con codice o QR,
-sessione multi-device su Postgres, normalizzazione di messaggi/edit/revoche/
-reazioni/receipt, import idempotente dello storico, invio di testo con reply e
-menzioni, mirror locale per `list_chats`/`get_chat`/`get_messages`, lock
-singleton e gestione di logout, ban temporanei e sessioni sostituite. M5 porta
-la superficie di produzione: OAuth 2.1 resource server con Protected Resource
+**Stato: M6 (operatività e v1.0.0) completata; il webhook in uscita opzionale è
+rimandato.** Il gateway MCP stateless, il contratto gRPC, lo schema Postgres,
+l'immagine distroless e `docker compose` esistono da M0/M1. M2 ha aggiunto il connettore
+Telegram (login utente o bot, sessione cifrata su Postgres, update manager con
+stato persistente, outbox, `FetchHistory`, invio testo, `MarkRead`, flood-wait).
+M3 ha aggiunto il connettore WhatsApp basato su whatsmeow: pairing da CLI con
+codice o QR, sessione multi-device su Postgres, normalizzazione di
+messaggi/edit/revoche/reazioni/receipt, import idempotente dello storico, invio
+di testo con reply e menzioni, mirror locale per
+`list_chats`/`get_chat`/`get_messages`, lock singleton e gestione di logout, ban
+temporanei e sessioni sostituite. M4 porta media in entrambi i connettori con
+cache LRU su volume, `get_media`/`send_media`, ricerca full-text e contatti,
+ingester con advisory lock, `wait_for_events` long-poll, resource template e
+notifiche `resources/updated` sullo stream `subscriptions/listen`. M5 porta la
+superficie di produzione: OAuth 2.1 resource server con Protected Resource
 Metadata, policy engine ricaricabile a caldo con limiti e quiet hours, conferme
-MRTR, audit append-only, Docker secrets e overlay Compose. M4 (media, ricerca,
-ingester) resta aperta e non è un prerequisito di M5. Il connettore finto
-in-process resta disponibile solo in sviluppo.
+MRTR, audit append-only, Docker secrets e overlay Compose. M6 aggiunge metriche
+Prometheus, tracce OpenTelemetry con propagazione `traceparent` via HTTP, `_meta`
+MCP e gRPC, dashboard Grafana/Tempo/Prometheus, backup cifrati age con prova di
+restore, la guida per nuovi connettori e il workflow di release firmata
+multi-arch. Il connettore finto in-process resta disponibile solo in sviluppo.
+
+## Documentazione
+
+- [docs/runbook.md](docs/runbook.md): login, pairing, re-link, backup, incident response
+- [docs/connector-guide.md](docs/connector-guide.md): come implementare un nuovo connettore
+- [docs/observability.md](docs/observability.md): metriche, tracce e dashboard
+- [docs/backup.md](docs/backup.md): backup cifrati e restore su host pulito
+- [docs/release.md](docs/release.md): release firmata e verifica degli artefatti
+- [docs/oauth.md](docs/oauth.md): OAuth 2.1, PRM e CIMD
+- [SECURITY.md](SECURITY.md): checklist di sicurezza M5/M6
 
 ## Requisiti
 
@@ -27,6 +43,7 @@ in-process resta disponibile solo in sviluppo.
 - Docker con Compose v2
 - (opzionale) un database Postgres per i test di migrazione
 - (opzionale) Node.js/npx per la suite di conformità MCP
+- (opzionale) `age` e i client PostgreSQL 17 per i backup cifrati
 
 ## Avvio rapido
 
@@ -124,12 +141,13 @@ modalità bot `history_fetch` è disabilitato e `get_messages` risponde
 
 Limiti e confini di M2:
 
-- solo testo (niente media, reazioni, modifiche o eliminazioni);
+- testo e, da M4, media (foto, video, audio/vocale, documento); reazioni,
+  modifiche ed eliminazioni inviate restano fuori dal perimetro M4;
 - `mention_ids` non è ancora supportato: le menzioni Markdown
   `tg://user?id=...` funzionano come entità normali;
 - le chat archiviate non compaiono in `list_chats`;
-- `StreamEvents`/`AckEvents` sono implementati nel connettore; l'ingester del
-  gateway e `wait_for_events` arrivano con M4;
+- l'ingester del gateway consuma `StreamEvents`/`AckEvents` da M4, quindi i
+  messaggi inviati compaiono anche in ricerca e `wait_for_events`;
 - una sessione Telegram vale come accesso completo all'account: proteggi
   database, `TELEGRAM_SESSION_KEY` e backup.
 
@@ -193,8 +211,9 @@ la tabella degli alias, così una conversazione non si spezza in due.
 
 Limiti e confini di M3:
 
-- solo testo in uscita: niente media, reazioni, modifiche o eliminazioni inviate
-  (media in M4); reazioni, edit e revoche in ingresso sono normalizzati;
+- testo e, da M4, media in uscita (immagine, video, audio/vocale, documento);
+  reazioni, modifiche ed eliminazioni inviate restano fuori dal perimetro M4;
+  reazioni, edit e revoche in ingresso sono normalizzati;
 - i canali `@newsletter` sono in sola lettura e gli invii sono rifiutati;
 - il pairing con passkey non è supportato: usa il codice o il QR;
 - lo storico antecedente al pairing non è recuperabile in modo affidabile;
@@ -213,10 +232,10 @@ Limiti e confini di M3:
 
 Tutti i tool dichiarano `outputSchema`, restituiscono `structuredContent` e un
 breve riassunto testuale. I tool di lettura richiedono lo scope
-`messaging:read` e sono marcati `readOnlyHint`; i tool di scrittura richiedono
-`messaging:send`, non sono read-only e sono soggetti alla policy del gateway
-(negati per default, con eventuale conferma umana, quiet hours e limiti di
-volume). L'allowlist del connettore resta un secondo strato. I tool sono
+`messaging:read` (`get_media` richiede `media:read`) e sono marcati
+`readOnlyHint`; i tool di scrittura richiedono `messaging:send`, non sono
+read-only e sono soggetti alla policy del gateway (negati per default, con
+eventuale conferma umana, quiet hours e limiti di volume). L'allowlist del connettore resta un secondo strato. I tool sono
 identici per Telegram e WhatsApp: cambia solo cosa il connettore sa fare
 (capability dichiarate in `list_accounts`).
 
@@ -226,7 +245,12 @@ identici per Telegram e WhatsApp: cambia solo cosa il connettore sa fare
 | `list_chats` | lettura | `account_id` obbligatorio; `query`, `kind`, `unread_only`, `limit` (1–100, default 50), `cursor` | chat, `next_cursor` |
 | `get_chat` | lettura | `chat_id` obbligatorio | dettagli della chat e partecipanti |
 | `get_messages` | lettura | `chat_id` obbligatorio; `limit`, `cursor`, `before`, `after` | messaggi, `next_cursor` |
+| `search_messages` | lettura | `query`; `language` (`auto`/`italian`/`simple`), `account_id`, `chat_id`, `sender_id`, `before`, `after`, `limit`, `cursor` | messaggi con `chat_title` e `score`, `next_cursor` |
+| `search_contacts` | lettura | `query`; `account_id`, `limit`, `cursor` | contatti con `score`, `next_cursor` |
+| `wait_for_events` | lettura | `cursor`, `account_id`, `types`, `limit`, `timeout_seconds` (0–25, default 25) | eventi, `next_cursor`, `timed_out` |
+| `get_media` | lettura | `media_id`; `mime_type`, `file_name`, `size_bytes` (hint opzionali) | immagine inline o `resource_link`, metadati |
 | `send_message` | scrittura | `chat_id`, `text` obbligatori; `format` (`plain`/`markdown`, default markdown), `reply_to_id`, `idempotency_key` | `message_id`, `timestamp` |
+| `send_media` | scrittura | `chat_id`, `kind` (`image`/`audio`/`video`/`document`), `data` base64; `mime_type`, `file_name`, `caption`, `voice`, `reply_to_id`, `idempotency_key` | `message_id`, `timestamp`, `kind`, `size_bytes` |
 | `mark_read` | scrittura | `chat_id` obbligatorio; `up_to_message_id` | `acknowledged_at` |
 
 I cursori sono opachi e includono lo stato della query: quando si ripassa un
@@ -263,9 +287,9 @@ Scope disponibili:
 
 | Scope | Uso |
 | --- | --- |
-| `messaging:read` | tutti i tool di lettura |
-| `messaging:send` | `send_message`, `mark_read` |
-| `media:read` | riservato ai media (M4) |
+| `messaging:read` | tool di lettura e ricerca, `wait_for_events`, resource di account/chat/messaggi |
+| `messaging:send` | `send_message`, `send_media`, `mark_read` |
+| `media:read` | `get_media` e resource `messaging://media/...` |
 | `admin` | riservato alle future operazioni amministrative (nessun tool lo usa in v1) |
 
 `msgmcp token create` stampa il token una sola volta. Se viene perso, revocalo e
@@ -367,12 +391,68 @@ Errori strutturati nuovi: `policy_denied` con `reason` stabile
 `confirmation_declined`, `confirmation_unavailable`, ...) e `rate_limited` con
 `reason` `chat_limit`/`global_limit` e `retry_after_seconds`.
 
+## Media, ricerca ed eventi (M4)
+
+### Media
+
+`send_media` accetta `image`, `audio`, `video` e `document` con `data` in
+base64, didascalia e reply opzionali. La dimensione è limitata da
+`gateway.media_upload_max_mb` e dalla capability `max_upload_mb` dell'account;
+il body HTTP massimo è `gateway.max_request_mb`. I media sono inviati al
+connettore via gRPC (limite interno 64 MiB).
+
+`get_media` restituisce inline solo immagini raster piccole (`image/png`,
+`image/jpeg`, `image/gif`, `image/webp`, sotto `media_inline_max_kb`); tutto il
+resto è un `resource_link` a `messaging://media/{media_id}`. Passare
+`mime_type`/`size_bytes` dal `media_ref` evita un download inutile per i file
+grandi. I media scaricati finiscono nella cache LRU su volume
+(`gateway.media_cache_dir`, default `./data/media` in locale e
+`/var/lib/msgmcp/media` in Compose) con limite `media_cache_max_mb`.
+
+### Ricerca
+
+L'ingester del gateway (che richiede `database.max_conns` ≥ 2, oppure
+`gateway.ingest_enabled: false`) consuma l'outbox dei connettori e popola il
+read model
+(`accounts`, `chats`, `messages`, `contacts`, `events`). La ricerca messaggi usa
+`websearch_to_tsquery` con configurazione `auto` (italiano + semplice),
+`italian` o `simple`, e restituisce risultati ordinati per rilevanza con cursore
+keyset. `search_contacts` usa `pg_trgm` su nome, telefono e username; i contatti
+sono sincronizzati all'avvio e ogni `gateway.contact_sync_interval` tramite
+`ListContacts`.
+
+Non c'è un backfill storico aggiuntivo: la ricerca vede i messaggi presenti
+nell'outbox dei connettori (per WhatsApp include l'import del pairing se non è
+mai stato confermato) e tutto ciò che arriva da M4 in avanti.
+
+### Eventi e resource
+
+`wait_for_events` è la via affidabile per la consegna in ingresso: long-poll
+fino a 25 s, cursore opaco, filtri per account e tipo, `timed_out` esplicito.
+Senza cursore la chiamata parte dalla testa della tabella `events` e attende
+nuovi eventi. I client 2026-07-28 possono anche aprire
+`subscriptions/listen` e ricevere `resources/updated` per:
+
+| Resource | Contenuto |
+| --- | --- |
+| `messaging://accounts` | account, stato e capability |
+| `messaging://chats/{chat_id}` | chat e partecipanti |
+| `messaging://chats/{chat_id}/messages{?limit}` | ultimi messaggi della chat |
+| `messaging://media/{media_id}` | blob del media, richiede `media:read` |
+
+Le notifiche sono best effort e locali al processo: solo la replica che esegue
+l'ingester può notificare le proprie sessioni `subscriptions/listen`. Il pull
+con `wait_for_events` resta corretto anche con più repliche perché legge sempre
+Postgres. I proxy devono disattivare il buffering e tenere timeout di lettura
+almeno 120 s per le risposte long-lived.
+
 ## Audit
 
 Ogni tentativo di scrittura produce una riga in `audit_log`: token/identità,
 tool, hash degli argomenti, anteprima redatta (id, lunghezza del testo, formato,
 chiave di idempotenza), esito (`allowed`, `denied`, `error`), codice di errore e
-trace id W3C (`traceparent`). Il testo dei messaggi non viene mai salvato né
+trace id W3C (`traceparent`, dall'header HTTP o da `_meta`). Il testo dei
+messaggi non viene mai salvato né
 loggato. La tabella è **append-only**: `UPDATE` e `DELETE` falliscono a livello
 di database. Se l'audit non è scrivibile, l'invio autorizzato viene rifiutato
 (fail-closed).
@@ -389,11 +469,55 @@ docker compose -f compose.yaml -f compose.secrets.yaml up --build -d
 I container leggono database URL, password Postgres, chiave di conferma,
 credenziali Telegram e DSN WhatsApp da `/run/secrets`; le variabili
 d'ambiente equivalenti restano vuote, quindi `docker inspect` non le espone.
-`secrets/` è gitignored e non entra nel build context. Il resto
+`secrets/` è gitignored e non entra nel build context. Se `age-keygen` è
+disponibile, `deploy/secrets.sh` crea anche `secrets/age.key` (chiave privata
+per i backup, da conservare offline) e `secrets/age_recipient`. Il resto
 dell'hardening (rootfs read-only, `tmpfs /tmp`, `cap_drop: ALL`,
 `no-new-privileges`, reti `backend`/`egress`/`frontend`, nessuna porta dei
 connettori) è attivo in entrambe le modalità. La checklist operativa completa è
 in [SECURITY.md](SECURITY.md).
+
+## Osservabilità (M6)
+
+Gateway e connettori espongono `/metrics` (Prometheus) e inviano tracce
+OpenTelemetry via OTLP/HTTP. Le etichette non contengono testo dei messaggi e
+l'endpoint metriche non è autenticato: resta su loopback o sulla rete interna.
+
+```sh
+# Metriche in locale
+docker compose exec gateway /msgmcp healthcheck --url http://127.0.0.1:8081/metrics
+
+# Stack opzionale con Prometheus, Grafana e Tempo
+docker compose -f compose.yaml -f compose.observability.yaml \
+  --profile observability up -d
+```
+
+Grafana è su <http://127.0.0.1:3000>, Prometheus su
+<http://127.0.0.1:9090>. Il trace context viaggia dall'header HTTP o da
+`params._meta` (chiavi W3C `traceparent`, `tracestate`, `baggage`) fino al
+connettore via gRPC; `audit_log.trace_id` contiene lo stesso id. Catalogo
+metriche, configurazione e troubleshooting sono in
+[docs/observability.md](docs/observability.md).
+
+## Backup cifrati (M6)
+
+```sh
+./deploy/secrets.sh          # crea anche secrets/age.key e age_recipient
+make backup                  # backups/msgmcp-<timestamp>.tar.age
+make restore ARCHIVE=backups/msgmcp-<timestamp>.tar.age
+```
+
+Il backup contiene database e segreti (sessioni incluse) ed è cifrato con age.
+La chiave privata `secrets/age.key` non entra mai nell'archivio e va conservata
+offline. Procedura di restore, prova su host pulito e schedulazione sono in
+[docs/backup.md](docs/backup.md).
+
+## Release v1.0.0
+
+Il workflow `.github/workflows/release.yml` parte con un tag `v*.*.*`, compila i
+binari Linux/macOS amd64/arm64, pubblica l'immagine multi-arch su GHCR con SBOM
+e provenance e firma checksum e digest con cosign keyless. I dettagli e i
+comandi di verifica sono in [docs/release.md](docs/release.md).
 
 ## Sviluppo
 
@@ -432,6 +556,9 @@ bin/msgmcp oauth check --issuer https://auth.example.com/realms/msgmcp
 bin/msgmcp healthcheck --url http://127.0.0.1:8080/readyz
 bin/msgmcp healthcheck --grpc 127.0.0.1:9090
 bin/msgmcp version
+make backup
+make restore ARCHIVE=backups/msgmcp-<timestamp>.tar.age
+make release-check
 ```
 
 ## Struttura
@@ -444,7 +571,11 @@ internal/policy                    policy engine, hot reload, limiti Postgres
 internal/config                    configurazione YAML + ambiente (koanf)
 internal/db                        pool pgx e migrazioni goose embedded
 internal/dbtest                    lock Postgres per serializzare i test di integrazione
-internal/gateway                   server HTTP, endpoint MCP stateless, tool, cursor, errori
+internal/gateway                   server HTTP, endpoint MCP stateless, tool, resource, cursori, errori
+internal/store                     read model del gateway: ingest, ricerca full-text, eventi, contatti
+internal/ingest                    ingester con advisory lock, eventi e sincronizzazione contatti
+internal/media                     cache LRU dei media su volume
+internal/observability             metriche Prometheus, tracce OTel, server /metrics
 internal/connector                 registry account -> client gRPC
 internal/connector/fake            connettore demo deterministico (solo sviluppo)
 internal/connector/persistence     outbox, idempotenza di invio e riga account condivisi
@@ -455,13 +586,15 @@ internal/connector/whatsapp/store  mirror chat/messaggi, schema wa_store, migraz
 pkg/connectorsdk                   API Go pubblica per implementare/chiamare connettori
 proto/connector/v1                 contratto gRPC v0
 gen/connector/v1                   codice Go generato (committato, non modificare)
+deploy/observability               collector, Prometheus, Tempo e dashboard Grafana
+docs/                              oauth, runbook, connettori, osservabilità, backup, release
 ```
 
 ## Contratto gRPC
 
 `proto/connector/v1` definisce `ConnectorService` con le RPC del piano:
-`Describe`, `ListChats`, `GetChat`, `FetchHistory`, `Send`, `MarkRead`,
-`DownloadMedia`, `StreamEvents`, `AckEvents`. Rispetto alla bozza iniziale di
+`Describe`, `ListChats`, `GetChat`, `ListContacts`, `FetchHistory`, `Send`,
+`MarkRead`, `DownloadMedia`, `StreamEvents`, `AckEvents`. Rispetto alla bozza iniziale di
 PLAN.md sono state aggiunte in M1, in modo additivo e non-breaking:
 
 - `GetChat` e `ChatDetails`/`Contact` per i partecipanti di una chat;
@@ -473,6 +606,13 @@ M2 aggiunge, sempre in modo additivo:
 - `TextContent.formatting` per distinguere testo semplice e Markdown;
 - `Receipt.up_to_message_id` per i receipt Telegram, che riportano un
   high-water mark invece di una lista di messaggi.
+
+M4 aggiunge, sempre in modo additivo:
+
+- `ListContacts` e `ListContactsRequest`/`ListContactsResponse` per
+  l'indice contatti del gateway;
+- `DownloadMediaResponse.mime_type`, `.file_name` e `.size_bytes` sul primo
+  chunk, così il gateway può etichettare o mettere in cache il download.
 
 Le convenzioni di errore (codici gRPC, `google.rpc.ErrorInfo` e `RetryInfo`)
 sono documentate nei commenti di `connector.proto`. `SendRequest` richiede una
@@ -499,12 +639,26 @@ Precedenza: default < file YAML < variabili d'ambiente (solo valori non vuoti).
 | `gateway.policy_file` | `MSGMCP_GATEWAY_POLICY_FILE` | vuoto = read allow / send deny |
 | `gateway.confirmation_key` / `_file` | `MSGMCP_GATEWAY_CONFIRMATION_KEY` / `_FILE` | vuoto; obbligatoria con regole `confirm` |
 | `gateway.confirmation_ttl` | `MSGMCP_GATEWAY_CONFIRMATION_TTL` | `5m` (30s–15m) |
+| `gateway.media_cache_dir` | `MSGMCP_GATEWAY_MEDIA_CACHE_DIR` | `./data/media` |
+| `gateway.media_cache_max_mb` | `MSGMCP_GATEWAY_MEDIA_CACHE_MAX_MB` | `512` |
+| `gateway.media_inline_max_kb` | `MSGMCP_GATEWAY_MEDIA_INLINE_MAX_KB` | `1024` |
+| `gateway.media_upload_max_mb` | `MSGMCP_GATEWAY_MEDIA_UPLOAD_MAX_MB` | `25` |
+| `gateway.media_download_max_mb` | `MSGMCP_GATEWAY_MEDIA_DOWNLOAD_MAX_MB` | `25` |
+| `gateway.media_resource_max_mb` | `MSGMCP_GATEWAY_MEDIA_RESOURCE_MAX_MB` | `25` |
+| `gateway.max_request_mb` | `MSGMCP_GATEWAY_MAX_REQUEST_MB` | `40` (≥ upload base64) |
+| `gateway.ingest_enabled` | `MSGMCP_GATEWAY_INGEST_ENABLED` | `true` |
+| `gateway.contact_sync_interval` | `MSGMCP_GATEWAY_CONTACT_SYNC_INTERVAL` | `15m` (0 disabilita) |
 | `oauth.issuer` | `MSGMCP_OAUTH_ISSUER` | vuoto = OAuth disabilitato |
 | `oauth.audience` | `MSGMCP_OAUTH_AUDIENCE` | `gateway.public_url` |
 | `oauth.jwks_url` | `MSGMCP_OAUTH_JWKS_URL` | scoperto dall'issuer |
 | `oauth.algorithms` | `MSGMCP_OAUTH_ALGORITHMS` | `RS256,PS256,ES256,EdDSA` |
 | `oauth.clock_skew` | `MSGMCP_OAUTH_CLOCK_SKEW` | `30s` |
 | `oauth.allow_static_tokens` | `MSGMCP_OAUTH_ALLOW_STATIC_TOKENS` | `true` |
+| `observability.metrics_listen` | `MSGMCP_OBSERVABILITY_METRICS_LISTEN` | `127.0.0.1:8081` (vuoto disabilita) |
+| `observability.otlp_endpoint` | `MSGMCP_OBSERVABILITY_OTLP_ENDPOINT` | vuoto (export tracce disabilitato) |
+| `observability.trace_sample_ratio` | `MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO` | `1.0` |
+| `observability.service_name` | `MSGMCP_OBSERVABILITY_SERVICE_NAME` | `msgmcp` |
+| `observability.environment` | `MSGMCP_OBSERVABILITY_ENVIRONMENT` | `development` |
 | `telegram.account_id` | `MSGMCP_TELEGRAM_ACCOUNT_ID` | `tg:personal` |
 | `telegram.mode` | `MSGMCP_TELEGRAM_MODE` | `user` |
 | `telegram.api_id` | `MSGMCP_TELEGRAM_API_ID` | obbligatoria per il connettore |
@@ -550,6 +704,11 @@ oauth:
   algorithms: [RS256, ES256, EdDSA]
   clock_skew: 30s
   allow_static_tokens: false
+observability:
+  metrics_listen: 127.0.0.1:8081
+  otlp_endpoint: http://otel-collector:4318/v1/traces
+  trace_sample_ratio: 0.1
+  environment: production
 telegram:
   account_id: tg:personal
   mode: user
@@ -592,8 +751,11 @@ whatsmeow gestisce le proprie tabelle di sessione. `connector_outbox`,
 `connector_event_cursors` e `connector_send_results` sono condivisi da tutti i
 connettori. Da M5 `send_attempts` tiene le prenotazioni di quota degli invii,
 con chiave `(account_id, idempotency_key)`, e `audit_log` è append-only (trigger
-che rifiuta `UPDATE`/`DELETE`). `messages` ha il vincolo di idempotenza
-`(account_id, native_id)`; `api_tokens` conserva solo l'hash del segreto, gli
+che rifiuta `UPDATE`/`DELETE`). Da M4 `contacts` indicizza i contatti con
+`pg_trgm`, `messages.search_simple`/`messages.search_italian` sono colonne
+`tsvector` generate e indicizzate con GIN, e `events.source_seq` rende
+idempotente il replay dell'outbox del connettore. `messages` ha il vincolo di
+idempotenza `(account_id, native_id)`; `api_tokens` conserva solo l'hash del segreto, gli
 scope `text[]`, la scadenza e l'eventuale revoca. La sessione Telegram è cifrata
 con AES-256-GCM; il database conserva solo il ciphertext, il nonce e un key id.
 La sessione WhatsApp resta in chiaro in `wa_store`: proteggetela con un ruolo
@@ -604,7 +766,7 @@ Il servizio `migrate` di Compose attende che Postgres sia sano, applica le
 migrazioni ed esce; il gateway parte solo se il job è riuscito. Rilanciare
 `msgmcp migrate` è un no-op se lo schema è aggiornato.
 
-## Sicurezza di M5
+## Sicurezza di M5/M6
 
 - Gateway in ascolto solo su loopback per default; `/mcp` richiede un bearer
   token valido (statico o JWT OAuth). La PRM è pubblica per design.
@@ -639,7 +801,7 @@ Checklist operativa completa, backup e incident response: [SECURITY.md](SECURITY
 
 ## Test e conformità
 
-Livelli coperti in M5:
+Livelli coperti in M4/M5/M6:
 
 - unit test per token, scope, TTL, registry, cursore, mapping errori, ID
   Telegram e WhatsApp, normalizzazione degli update, estrazione del contenuto
@@ -662,6 +824,10 @@ Livelli coperti in M5:
 - test end-to-end con il client MCP ufficiale Go su HTTP e HTTPS, inclusi
   stateless/sessioni assenti, autenticazione, scope, paginazione ed errori
   strutturati;
+- test M4 per cache media LRU, `get_media` inline/link, `send_media` con
+  policy/conferma/idempotenza, ricerca full-text e contatti su Postgres,
+  cursori e timeout di `wait_for_events`, ingester con advisory lock e replay,
+  resource template, `resources/read` e notifiche `resources/updated`;
 - test OAuth: JWKS RSA/EC/Ed25519, token valido/scaduto/`nbf` futuro, issuer e
   audience errati, `aud` multipla e slash finale, scope da `scope`/`scp`,
   `sub`/`client_id`, `alg: none`, HS256, kid sconosciuto con refresh, discovery
@@ -676,6 +842,9 @@ Livelli coperti in M5:
   anteprime di audit;
 - test negativi di autenticazione e autorizzazione: token assente, invalido,
   scaduto, scope insufficiente, policy di lettura negata;
+- test M6 per metriche Prometheus, propagazione W3C HTTP/`_meta`/gRPC, span
+  padre-figlio tra gateway e connettore, configurazione osservabilità e
+  backup/restore cifrato in CI;
 - suite di conformità MCP ufficiale (`@modelcontextprotocol/conformance`)
   eseguita con build tag `conformance` contro scenari 2026-07-28 applicabili:
   `tools-list`, `caching`, `dns-rebinding-protection` e `server-stateless`.
@@ -701,11 +870,19 @@ La suite di conformità è fissata a `0.2.0-alpha.12`, l'unica linea che support
 - build dell'immagine in due job paralleli, uno per piattaforma
   (`linux/amd64` e `linux/arm64`, senza push), ciascuno con la propria cache
   GHA: un runner saturo o interrotto non trascina più giù entrambe le
-  architetture.
+  architetture;
+- job `backup-restore`: migra un Postgres 17, inserisce dati, crea un archivio
+  age, lo ripristina in un database vuoto e confronta i conteggi, verificando
+  anche che `audit_log` resti append-only;
+- `release.yml` su tag `v*.*.*`: binari, SBOM, checksum e immagine multi-arch
+  firmati con cosign keyless.
 
-## Fuori da M5
+## Fuori dalla v1.0.0
 
-Media, ricerca full-text, `wait_for_events` e ingester del gateway (M4);
-metriche, tracce OTel, backup cifrati e release (M6); admin API; introspezione
-di token opachi; scope ristretti per account; cifratura applicativa del
-database whatsmeow; rate limit applicato dal reverse proxy.
+Webhook in uscita firmato HMAC (opzionale M6, rimandato); reazioni, modifiche ed
+eliminazioni inviate; admin API; introspezione di token opachi; scope ristretti
+per account; cifratura applicativa del database whatsmeow; rate limit applicato
+dal reverse proxy. La ricerca copre i messaggi ingeriti dal gateway: non c'è un
+backfill storico aggiuntivo oltre all'outbox dei connettori, e la tabella
+`events` non ha ancora una retention. La cache media non è inclusa nel backup
+del database: è un LRU e va eventualmente salvata a parte.

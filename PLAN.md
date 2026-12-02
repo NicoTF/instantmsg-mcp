@@ -115,7 +115,9 @@ Le **capability** di ogni account dichiarano cosa è possibile: `history_fetch`,
 | `react` | scrittura | Reazione emoji a un messaggio |
 | `mark_read` | scrittura | Segna come letto fino a un messaggio |
 
-`edit_message` e `delete_message` esistono ma sono disattivati per default. I tool di lettura hanno `readOnlyHint: true`; quelli di scrittura `openWorldHint: true`. Tutti dichiarano `outputSchema` e restituiscono `structuredContent` più un breve riassunto testuale.
+`react`, `edit_message` e `delete_message` restano fuori dalla checklist M4
+implementata: `edit_message` e `delete_message` esistono ma sono disattivati per
+default. I tool di lettura hanno `readOnlyHint: true`; quelli di scrittura `openWorldHint: true`. Tutti dichiarano `outputSchema` e restituiscono `structuredContent` più un breve riassunto testuale.
 
 ### Conferme e idempotenza
 
@@ -419,8 +421,8 @@ storico, quindi il connettore mantiene un mirror locale (`whatsapp_chats`,
 l'ingester del gateway diventerà il modello pubblico. Il pairing importa lo
 storico iniziale in una finestra di grazia configurabile (`pair_sync_timeout`,
 default 120 s), altrimenti il primo `HistorySync` andrebbe perso. I limiti noti
-sono: solo testo in uscita (media, reazioni, edit e delete inviati arrivano con
-M4, non ancora implementata), canali `@newsletter` in sola lettura, nessun recupero affidabile dello
+sono: testo e, da M4, media in uscita (reazioni, edit e delete inviati restano
+fuori dal perimetro M4), canali `@newsletter` in sola lettura, nessun recupero affidabile dello
 storico precedente al pairing e sessione whatsmeow protetta da ruolo Postgres
 dedicato e volume cifrato (la cifratura applicativa del database whatsmeow non
 fa parte della v1). Il pairing richiede il connettore fermo perché il lock
@@ -428,11 +430,26 @@ singleton è per account.
 
 ### M4 · Media, ricerca, eventi (6–8 gg)
 
-- [ ] Upload e download media su entrambi i connettori, cache LRU su volume
-- [ ] `get_media` (inline per immagini piccole, resource link per il resto) e `send_media`
-- [ ] Full-text search con `tsvector` (configurazioni `italian` e `simple`) e `search_contacts` con `pg_trgm`
-- [ ] `wait_for_events` long-poll con cursore; ingester con advisory lock
-- [ ] Resource template e notifiche su `subscriptions/listen`
+Stato: completata il 2 dicembre 2026.
+
+- [x] Upload e download media su entrambi i connettori, cache LRU su volume
+- [x] `get_media` (inline per immagini piccole, resource link per il resto) e `send_media`
+- [x] Full-text search con `tsvector` (configurazioni `italian` e `simple`) e `search_contacts` con `pg_trgm`
+- [x] `wait_for_events` long-poll con cursore; ingester con advisory lock
+- [x] Resource template e notifiche su `subscriptions/listen`
+
+M4 aggiunge in modo additivo `ListContacts` e i metadati sul primo chunk di
+`DownloadMediaResponse` al contratto gRPC. Il gateway ora ha un read model
+proprio: l'ingester consuma l'outbox dei connettori, fa upsert idempotente di
+account, chat, messaggi e contatti, e appende gli eventi con
+`events.source_seq` come chiave di replay. `wait_for_events` legge da lì e
+long-poll per al massimo 25 s; le notifiche `resources/updated` sono best
+effort e locali alla replica che esegue l'ingester, quindi il pull resta la via
+affidabile con più repliche. La ricerca copre i messaggi ingeriti dal gateway:
+non c'è un backfill storico aggiuntivo oltre all'outbox dei connettori. I media
+usano una cache LRU su volume, ritornano inline solo immagini raster piccole e
+non c'è transcodifica, scansione antivirus o cifratura applicativa della cache;
+la tabella `events` non ha ancora una retention.
 
 ### M5 · Sicurezza di produzione (6–8 gg)
 
@@ -469,11 +486,33 @@ lettura, reti separate e `cap_drop` erano già attivi da M0.
 
 ### M6 · Operatività e v1.0 (4–5 gg)
 
-- [ ] Metriche, tracce OTel con propagazione di `traceparent`, dashboard
-- [ ] Backup cifrati e prova di restore su host pulito
-- [ ] Documentazione: README, runbook di pairing e re-link, guida per scrivere un connettore
-- [ ] Release multi-arch firmata v1.0.0
-- [ ] Webhook in uscita firmato HMAC (opzionale)
+Stato: completata il 2 dicembre 2026, con il webhook opzionale rimandato.
+
+- [x] Metriche, tracce OTel con propagazione di `traceparent`, dashboard
+- [x] Backup cifrati e prova di restore su host pulito
+- [x] Documentazione: README, runbook di pairing e re-link, guida per scrivere un connettore
+- [x] Release multi-arch firmata v1.0.0 (workflow pronto; il tag è pubblicato dal maintainer)
+- [ ] Webhook in uscita firmato HMAC (opzionale, rimandato)
+
+M6 aggiunge metriche Prometheus e tracce OpenTelemetry con propagazione W3C
+dall'header HTTP, dai `_meta` della spec 2026-07-28 e via gRPC fino ai
+connettori; `audit_log.trace_id` è correlato allo span attivo. L'endpoint
+`/metrics` è separato dal piano MCP e non è autenticato: resta su loopback o
+sulla rete interna. Lo stack `compose.observability.yaml` include collector,
+Prometheus, Tempo e una dashboard Grafana provisionata.
+
+I backup usano `pg_dump` e age: il database e i segreti delle sessioni sono in
+un unico archivio cifrato, mentre la chiave privata age resta fuori
+dall'archivio e va conservata offline. `deploy/restore.sh` verifica il checksum,
+rifiuta percorsi non sicuri, non sovrascrive segreti esistenti senza `--force` e
+stampa i conteggi delle tabelle; la CI prova dump, cifratura, decrypt e restore
+su un database vuoto, e verifica che `audit_log` resti append-only.
+
+La release è prodotta da `.github/workflows/release.yml` su un tag `v*.*.*`:
+binari Linux/macOS amd64/arm64, SBOM, checksum e immagine multi-arch su GHCR
+firmati con cosign keyless. Il webhook in uscita richiesto come opzionale non è
+implementato in v1.0.0: il design previsto resta un POST HMAC con cursore
+durevole e semantica at-least-once.
 
 ## Rischi e mitigazioni
 

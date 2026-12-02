@@ -1,4 +1,4 @@
-# Sicurezza di produzione — checklist M5
+# Sicurezza di produzione — checklist M5/M6
 
 Questo documento raccoglie i controlli da verificare prima di esporre `msgmcp`
 su internet. Il modello di minaccia e le scelte di progetto sono in
@@ -57,8 +57,8 @@ gateway è stateless e non può iniziare una richiesta server→client.
       policy di retention (append-only, nessuna cancellazione applicativa).
 - [ ] Se l'audit non è scrivibile il gateway rifiuta gli invii: monitorare gli
       errori `audit log is unavailable`.
-- [ ] I `traceparent` in ingresso finiscono in `audit_log.trace_id`; con M6
-      verranno propagati via OTel/gRPC.
+- [ ] I `traceparent` in ingresso (header HTTP o `_meta` MCP) finiscono in
+      `audit_log.trace_id` e vengono propagati via OTel/gRPC ai connettori.
 
 ## 4. Segreti e dati a riposo
 
@@ -71,11 +71,14 @@ gateway è stateless e non può iniziare una richiesta server→client.
 - [ ] Backup della `telegram_session_key` e della `confirmation_key` insieme al
       database: senza la prima la sessione Telegram non è decifrabile; senza la
       seconda le conferme pendenti scadono (nessun danno permanente).
+- [ ] La chiave privata age (`secrets/age.key`) non è nell'archivio cifrato:
+      conservala offline e separata dal backup.
 - [ ] Sessione WhatsApp: ruolo Postgres dedicato (`whatsapp.store_dsn`) che vede
       solo `wa_store`, volume su disco cifrato. La cifratura applicativa del
       database whatsmeow non fa parte della v1.
-- [ ] DB e volumi su storage cifrato; backup `pg_dump` cifrati e prova di
-      restore su un host pulito (M6).
+- [ ] DB e volumi su storage cifrato; backup `pg_dump` cifrati con age e prova
+      di restore su un host pulito (`docs/backup.md`). La chiave privata
+      `secrets/age.key` resta fuori dall'archivio e va conservata offline.
 
 ## 5. Rete e container
 
@@ -112,10 +115,34 @@ gateway è stateless e non può iniziare una richiesta server→client.
    dall'app, rifare `login`; per WhatsApp: `pair --force` e nuova sessione.
 6. Conservare `audit_log` e i log del proxy per l'analisi.
 
-## 8. Limiti noti
+## 8. Release e supply chain
+
+- [ ] La release è prodotta solo dal workflow su tag `v*.*.*`; verificare
+      l'immagine e i checksum con `cosign verify` / `cosign verify-blob`
+      (comandi in `docs/release.md`).
+- [ ] L'immagine GHCR ha SBOM e provenance; conservare i digest usati in
+      produzione.
+- [ ] Non distribuire build locali con `version=dev` come release.
+
+## 9. Limiti noti
 
 - Solo JWT: i token opachi richiedono introspezione e non sono supportati.
 - Le conferme richiedono MRTR (client 2026-07-28).
 - Nessuna cifratura applicativa del database whatsmeow.
 - Nessun admin API: `admin` è riservato.
-- M4 (media/ricerca/ingester) e M6 (OTel/backup/release) non sono incluse.
+- Il webhook in uscita firmato HMAC, opzionale in M6, non è implementato in
+  v1.0.0.
+- `/metrics` non è autenticato: contiene solo metadati operativi, ma va tenuto
+  su loopback o sulla rete interna. Non pubblicarlo tramite il reverse proxy.
+- Le tracce OpenTelemetry non contengono testo dei messaggi; contengono id
+  account, nomi tool e route. Il collector e il backend di tracce vanno
+  protetti come il resto dell'infrastruttura.
+- La cache media e la tabella `events` non hanno cifratura applicativa né
+  retention: proteggi il volume con cifratura del disco e applica una politica
+  di retention quando sarà decisa. I media sono dati non fidati: non vengono
+  eseguiti né interpretati, e solo immagini raster piccole sono restituite
+  inline (niente SVG/HTML). Il body HTTP e i media sono limitati da
+  `gateway.max_request_mb` e `gateway.media_*`; `send_media` richiede
+  `messaging:send`, `get_media` richiede `media:read`.
+- Le notifiche `resources/updated` sono best effort e locali alla replica che
+  esegue l'ingester; `wait_for_events` resta la via affidabile.
