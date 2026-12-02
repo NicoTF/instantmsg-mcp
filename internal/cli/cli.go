@@ -27,6 +27,7 @@ Commands:
   pair         link a WhatsApp account with a phone number or QR code
   migrate      apply pending database migrations
   token        create or revoke static API tokens
+  oauth        verify an authorization server (CIMD, JWKS, discovery)
   healthcheck  probe a gateway HTTP endpoint (used by container healthchecks)
   version      print build information
   help         show this help
@@ -54,6 +55,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runMigrate(ctx, args[1:], stderr)
 	case "token":
 		return runToken(ctx, args[1:], stdout, stderr)
+	case "oauth":
+		return runOAuth(ctx, args[1:], stdout, stderr)
 	case "healthcheck":
 		return runHealthcheck(ctx, args[1:], stdout, stderr)
 	case "version":

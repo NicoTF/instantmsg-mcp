@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	_ "time/tzdata" // embed zoneinfo for quiet hours in distroless images
 
 	"github.com/NicoTF/instantmsg-mcp/internal/cli"
 )
