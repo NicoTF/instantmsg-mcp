@@ -70,6 +70,16 @@ services:
       # Required only when the policy contains a "send: confirm" rule.
       MSGMCP_GATEWAY_CONFIRMATION_KEY: ${MSGMCP_CONFIRMATION_KEY:-}
       MSGMCP_GATEWAY_CONFIRMATION_TTL: ${MSGMCP_CONFIRMATION_TTL:-5m}
+      # Media cache on a writable named volume (rootfs is read-only).
+      MSGMCP_GATEWAY_MEDIA_CACHE_DIR: /var/lib/msgmcp/media
+      MSGMCP_GATEWAY_MEDIA_CACHE_MAX_MB: ${MSGMCP_MEDIA_CACHE_MAX_MB:-512}
+      MSGMCP_GATEWAY_MEDIA_INLINE_MAX_KB: ${MSGMCP_MEDIA_INLINE_MAX_KB:-1024}
+      MSGMCP_GATEWAY_MEDIA_UPLOAD_MAX_MB: ${MSGMCP_MEDIA_UPLOAD_MAX_MB:-25}
+      MSGMCP_GATEWAY_MEDIA_DOWNLOAD_MAX_MB: ${MSGMCP_MEDIA_DOWNLOAD_MAX_MB:-25}
+      MSGMCP_GATEWAY_MEDIA_RESOURCE_MAX_MB: ${MSGMCP_MEDIA_RESOURCE_MAX_MB:-25}
+      MSGMCP_GATEWAY_MAX_REQUEST_MB: ${MSGMCP_MAX_REQUEST_MB:-40}
+      MSGMCP_GATEWAY_INGEST_ENABLED: ${MSGMCP_INGEST_ENABLED:-true}
+      MSGMCP_GATEWAY_CONTACT_SYNC_INTERVAL: ${MSGMCP_CONTACT_SYNC_INTERVAL:-15m}
       # OAuth 2.1 resource server. Empty issuer keeps static tokens only.
       MSGMCP_OAUTH_ISSUER: ${MSGMCP_OAUTH_ISSUER:-}
       MSGMCP_OAUTH_AUDIENCE: ${MSGMCP_OAUTH_AUDIENCE:-}
@@ -83,6 +93,7 @@ services:
       # Directory mount so editors that replace the file are picked up by the
       # hot-reload poller. Keep the file world-readable but not writable.
       - ${MSGMCP_POLICY_DIR:-./policy}:/etc/msgmcp:ro
+      - media:/var/lib/msgmcp/media
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -157,6 +168,7 @@ services:
 
 volumes:
   pgdata:
+  media:
 
 networks:
   backend:

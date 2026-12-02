@@ -20,6 +20,8 @@ ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
 
+RUN mkdir -p /out/media && touch /out/media/.keep
+
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
@@ -33,6 +35,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM gcr.io/distroless/static:nonroot
 
 COPY --from=build /out/msgmcp /msgmcp
+# Pre-create the media cache directory with nonroot ownership so a named
+# volume mounted over it inherits the right permissions.
+COPY --from=build --chown=nonroot:nonroot /out/media/ /var/lib/msgmcp/media/
 
 USER nonroot:nonroot
 EXPOSE 8080
