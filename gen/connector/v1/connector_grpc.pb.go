@@ -22,6 +22,7 @@ const (
 	ConnectorService_Describe_FullMethodName      = "/connector.v1.ConnectorService/Describe"
 	ConnectorService_ListChats_FullMethodName     = "/connector.v1.ConnectorService/ListChats"
 	ConnectorService_GetChat_FullMethodName       = "/connector.v1.ConnectorService/GetChat"
+	ConnectorService_ListContacts_FullMethodName  = "/connector.v1.ConnectorService/ListContacts"
 	ConnectorService_FetchHistory_FullMethodName  = "/connector.v1.ConnectorService/FetchHistory"
 	ConnectorService_Send_FullMethodName          = "/connector.v1.ConnectorService/Send"
 	ConnectorService_MarkRead_FullMethodName      = "/connector.v1.ConnectorService/MarkRead"
@@ -56,6 +57,9 @@ type ConnectorServiceClient interface {
 	ListChats(ctx context.Context, in *ListChatsRequest, opts ...grpc.CallOption) (*ListChatsResponse, error)
 	// GetChat returns one chat with its participants.
 	GetChat(ctx context.Context, in *GetChatRequest, opts ...grpc.CallOption) (*GetChatResponse, error)
+	// ListContacts returns the contacts visible to the account, sorted by opaque
+	// contact id. It feeds the gateway contact search index.
+	ListContacts(ctx context.Context, in *ListContactsRequest, opts ...grpc.CallOption) (*ListContactsResponse, error)
 	// FetchHistory streams messages of one chat, newest first. Only available
 	// when the account advertises the history_fetch capability.
 	FetchHistory(ctx context.Context, in *FetchHistoryRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[FetchHistoryResponse], error)
@@ -103,6 +107,16 @@ func (c *connectorServiceClient) GetChat(ctx context.Context, in *GetChatRequest
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetChatResponse)
 	err := c.cc.Invoke(ctx, ConnectorService_GetChat_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *connectorServiceClient) ListContacts(ctx context.Context, in *ListContactsRequest, opts ...grpc.CallOption) (*ListContactsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListContactsResponse)
+	err := c.cc.Invoke(ctx, ConnectorService_ListContacts_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -222,6 +236,9 @@ type ConnectorServiceServer interface {
 	ListChats(context.Context, *ListChatsRequest) (*ListChatsResponse, error)
 	// GetChat returns one chat with its participants.
 	GetChat(context.Context, *GetChatRequest) (*GetChatResponse, error)
+	// ListContacts returns the contacts visible to the account, sorted by opaque
+	// contact id. It feeds the gateway contact search index.
+	ListContacts(context.Context, *ListContactsRequest) (*ListContactsResponse, error)
 	// FetchHistory streams messages of one chat, newest first. Only available
 	// when the account advertises the history_fetch capability.
 	FetchHistory(*FetchHistoryRequest, grpc.ServerStreamingServer[FetchHistoryResponse]) error
@@ -253,6 +270,9 @@ func (UnimplementedConnectorServiceServer) ListChats(context.Context, *ListChats
 }
 func (UnimplementedConnectorServiceServer) GetChat(context.Context, *GetChatRequest) (*GetChatResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetChat not implemented")
+}
+func (UnimplementedConnectorServiceServer) ListContacts(context.Context, *ListContactsRequest) (*ListContactsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListContacts not implemented")
 }
 func (UnimplementedConnectorServiceServer) FetchHistory(*FetchHistoryRequest, grpc.ServerStreamingServer[FetchHistoryResponse]) error {
 	return status.Error(codes.Unimplemented, "method FetchHistory not implemented")
@@ -343,6 +363,24 @@ func _ConnectorService_GetChat_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ConnectorServiceServer).GetChat(ctx, req.(*GetChatRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConnectorService_ListContacts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListContactsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConnectorServiceServer).ListContacts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConnectorService_ListContacts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConnectorServiceServer).ListContacts(ctx, req.(*ListContactsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -452,6 +490,10 @@ var ConnectorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetChat",
 			Handler:    _ConnectorService_GetChat_Handler,
+		},
+		{
+			MethodName: "ListContacts",
+			Handler:    _ConnectorService_ListContacts_Handler,
 		},
 		{
 			MethodName: "Send",

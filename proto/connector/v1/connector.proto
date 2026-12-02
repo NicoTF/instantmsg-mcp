@@ -33,6 +33,10 @@ service ConnectorService {
   // GetChat returns one chat with its participants.
   rpc GetChat(GetChatRequest) returns (GetChatResponse);
 
+  // ListContacts returns the contacts visible to the account, sorted by opaque
+  // contact id. It feeds the gateway contact search index.
+  rpc ListContacts(ListContactsRequest) returns (ListContactsResponse);
+
   // FetchHistory streams messages of one chat, newest first. Only available
   // when the account advertises the history_fetch capability.
   rpc FetchHistory(FetchHistoryRequest) returns (stream FetchHistoryResponse);
@@ -89,6 +93,19 @@ message GetChatRequest {
 // GetChatResponse carries the chat and its participants.
 message GetChatResponse {
   ChatDetails details = 1;
+}
+
+// ListContactsRequest paginates over the account contact list.
+message ListContactsRequest {
+  string account_id = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+// ListContactsResponse is one page of contacts, sorted by opaque id.
+message ListContactsResponse {
+  repeated Contact contacts = 1;
+  string next_page_token = 2;
 }
 
 // FetchHistoryRequest selects a window of chat history.
@@ -173,10 +190,14 @@ message DownloadMediaRequest {
   MediaRef media_ref = 1;
 }
 
-// DownloadMediaResponse is one streamed media chunk.
+// DownloadMediaResponse is one streamed media chunk. The first chunk carries
+// the media metadata so the gateway can label or cache the download.
 message DownloadMediaResponse {
   bytes data = 1;
   uint64 offset = 2;
+  string mime_type = 3;
+  string file_name = 4;
+  uint64 size_bytes = 5;
 }
 
 // StreamEventsRequest resumes the connector outbox from from_seq.
