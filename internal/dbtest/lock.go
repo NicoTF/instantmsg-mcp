@@ -35,3 +35,23 @@ func Lock(t testing.TB, dsn string) {
 		_ = conn.Close(cleanupCtx)
 	})
 }
+
+// Reset drops the application schema and recreates an empty public schema. The
+// caller must hold the advisory lock before calling it.
+func Reset(t testing.TB, dsn string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("dbtest: connect for reset: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, `
+		DROP SCHEMA IF EXISTS wa_store CASCADE;
+		DROP SCHEMA IF EXISTS public CASCADE;
+		CREATE SCHEMA public;
+	`); err != nil {
+		t.Fatalf("dbtest: reset schema: %v", err)
+	}
+}
