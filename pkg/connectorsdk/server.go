@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
@@ -17,6 +18,7 @@ func Register(server grpc.ServiceRegistrar, impl connectorv1.ConnectorServiceSer
 // NewServer creates a gRPC server for serving a connector implementation.
 func NewServer(opts ...grpc.ServerOption) *grpc.Server {
 	opts = append(opts,
+		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.MaxRecvMsgSize(MaxMessageBytes),
 		grpc.MaxSendMsgSize(MaxMessageBytes),
 	)

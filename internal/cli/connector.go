@@ -63,6 +63,13 @@ func runTelegramConnector(ctx context.Context, args []string, stderr io.Writer) 
 			"account_id", cfg.Telegram.AccountID)
 	}
 
+	telemetry, err := startTelemetry(ctx, cfg, logger, cfg.Observability.ServiceName+"-connector", cfg.Telegram.AccountID)
+	if err != nil {
+		logger.Error("configure observability", "error", err)
+		return 1
+	}
+	defer telemetry.Close()
+
 	pool, err := db.Open(ctx, cfg.Database.URL, cfg.Database.MaxConns)
 	if err != nil {
 		logger.Error("open database", "error", err)
@@ -114,7 +121,7 @@ func runTelegramConnector(ctx context.Context, args []string, stderr io.Writer) 
 		cfg.Telegram.SendAllowlist,
 		runtime,
 		logger,
-	))
+	).WithMetrics(telemetry.metrics))
 	healthServer := health.NewServer()
 	healthpb.RegisterHealthServer(server, healthServer)
 	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
@@ -246,6 +253,13 @@ func runWhatsAppConnector(ctx context.Context, args []string, stderr io.Writer) 
 		logger.Warn("whatsapp send allowlist is empty; sending to any known chat is allowed",
 			"account_id", cfg.WhatsApp.AccountID)
 	}
+
+	telemetry, err := startTelemetry(ctx, cfg, logger, cfg.Observability.ServiceName+"-connector", cfg.WhatsApp.AccountID)
+	if err != nil {
+		logger.Error("configure observability", "error", err)
+		return 1
+	}
+	defer telemetry.Close()
 
 	pool, err := db.Open(ctx, cfg.Database.URL, cfg.Database.MaxConns)
 	if err != nil {

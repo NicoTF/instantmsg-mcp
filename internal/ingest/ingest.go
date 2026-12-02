@@ -14,12 +14,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
+	"github.com/NicoTF/instantmsg-mcp/internal/observability"
 	"github.com/NicoTF/instantmsg-mcp/internal/store"
 )
 
@@ -51,6 +54,7 @@ type Options struct {
 	Logger              *slog.Logger
 	Notifier            Notifier
 	ContactSyncInterval time.Duration
+	Metrics             *observability.Metrics
 }
 
 // Ingester consumes connector events into the gateway store.
@@ -61,6 +65,7 @@ type Ingester struct {
 	logger   *slog.Logger
 	notifier Notifier
 	contacts time.Duration
+	metrics  *observability.Metrics
 }
 
 // New builds an ingester. The caller owns the pool and registry.
@@ -76,6 +81,7 @@ func New(pool *pgxpool.Pool, registry *connector.Registry, opts Options) *Ingest
 		logger:   logger,
 		notifier: opts.Notifier,
 		contacts: opts.ContactSyncInterval,
+		metrics:  opts.Metrics,
 	}
 }
 
@@ -198,6 +204,7 @@ func (i *Ingester) runAccount(ctx context.Context, entry connector.Entry) {
 		if ctx.Err() != nil {
 			return
 		}
+		i.metrics.SetConnectorConnected(entry.AccountID, connectorName(entry.AccountID), false)
 		i.logger.Warn("ingester account stream stopped; retrying",
 			"account_id", entry.AccountID, "error", err, "retry_in", backoff)
 		if !sleep(ctx, jitter(backoff)) {
@@ -213,11 +220,19 @@ func (i *Ingester) runAccount(ctx context.Context, entry connector.Entry) {
 // accountSession describes the account, then consumes its outbox until an
 // error or context cancellation.
 func (i *Ingester) accountSession(ctx context.Context, entry connector.Entry) error {
+	ctx, span := observability.Tracer("msgmcp/ingest").Start(ctx, "ingest.account",
+		trace.WithAttributes(attribute.String("account.id", entry.AccountID)),
+	)
+	defer span.End()
+
 	info, err := i.describe(ctx, entry)
 	if err != nil {
+		i.metrics.SetConnectorConnected(entry.AccountID, connectorName(entry.AccountID), false)
 		return err
 	}
 	if info != nil {
+		i.metrics.SetConnectorConnected(entry.AccountID, connectorName(entry.AccountID),
+			info.GetStatus() == connectorv1.AccountStatus_ACCOUNT_STATUS_CONNECTED)
 		if _, err := i.store.SetAccount(ctx, entry.AccountID, connectorName(entry.AccountID),
 			info.GetDisplayName(), accountStatusName(info.GetStatus()), capabilitiesMap(info.GetCapabilities()),
 		); err != nil {
@@ -277,6 +292,7 @@ func (i *Ingester) accountSession(ctx context.Context, entry connector.Entry) er
 			return nil
 		}
 		lastSeq := batch[len(batch)-1].GetSeq()
+		newest := newestEventTime(batch)
 		results, err := i.applyBatch(ctx, entry.AccountID, batch, resolver)
 		if err != nil {
 			return err
@@ -287,10 +303,20 @@ func (i *Ingester) accountSession(ctx context.Context, entry connector.Entry) er
 		if ackErr != nil {
 			return fmt.Errorf("ack connector events: %w", ackErr)
 		}
+		connectorType := connectorName(entry.AccountID)
 		for _, result := range results {
-			if result.Appended && i.notifier != nil {
+			if !result.Appended {
+				continue
+			}
+			if result.EventType == "message.new" {
+				i.metrics.IncMessagesIngested(entry.AccountID, connectorType)
+			}
+			if i.notifier != nil {
 				i.notifier.NotifyEvent(entry.AccountID, result.EventType, result.ChatID)
 			}
+		}
+		if !newest.IsZero() {
+			i.metrics.SetEventLag(entry.AccountID, time.Since(newest).Seconds())
 		}
 		batch = batch[:0]
 		return nil
@@ -324,6 +350,14 @@ func (i *Ingester) accountSession(ctx context.Context, entry connector.Entry) er
 }
 
 func (i *Ingester) applyBatch(ctx context.Context, accountID string, batch []*connectorv1.Event, resolver *chatMetaResolver) ([]store.ApplyResult, error) {
+	ctx, span := observability.Tracer("msgmcp/ingest").Start(ctx, "ingest.batch",
+		trace.WithAttributes(
+			attribute.String("account.id", accountID),
+			attribute.Int("event.count", len(batch)),
+		),
+	)
+	defer span.End()
+
 	// Status changes and chat metadata are resolved before the batch
 	// transaction so they do not need a second pool connection while the
 	// transaction holds one.
@@ -332,6 +366,8 @@ func (i *Ingester) applyBatch(ctx context.Context, accountID string, batch []*co
 			if err := i.store.SetAccountStatus(ctx, accountID, accountStatusName(statusUpdate.GetStatus())); err != nil {
 				return nil, err
 			}
+			i.metrics.SetConnectorConnected(accountID, connectorName(accountID),
+				statusUpdate.GetStatus() == connectorv1.AccountStatus_ACCOUNT_STATUS_CONNECTED)
 		}
 		if meta, ok := resolver.resolve(ctx, event); ok {
 			if err := i.store.EnsureChat(ctx, store.ChatSeed{
@@ -613,4 +649,21 @@ func sleep(ctx context.Context, duration time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// newestEventTime returns the most recent connector event timestamp in a
+// batch, or the zero time when the connector did not provide one.
+func newestEventTime(batch []*connectorv1.Event) time.Time {
+	var newest time.Time
+	for _, event := range batch {
+		created := event.GetCreatedAt()
+		if created == nil {
+			continue
+		}
+		value := created.AsTime()
+		if value.After(newest) {
+			newest = value
+		}
+	}
+	return newest
 }

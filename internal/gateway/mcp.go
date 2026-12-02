@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/NicoTF/instantmsg-mcp/internal/observability"
 	"github.com/NicoTF/instantmsg-mcp/internal/version"
 )
 
@@ -135,7 +136,10 @@ func newMCPServer(logger *slog.Logger, tools *tools, notifier *Notifier) *mcp.Se
 
 	registerResources(server, tools)
 	notifier.setServer(server)
-	server.AddReceivingMiddleware(structuredErrorMiddleware(logger))
+	server.AddReceivingMiddleware(
+		traceToolMiddleware(observability.Tracer("msgmcp/gateway"), tools.metrics),
+		structuredErrorMiddleware(logger),
+	)
 	return server
 }
 

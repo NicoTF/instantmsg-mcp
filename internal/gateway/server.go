@@ -23,6 +23,7 @@ import (
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
 	"github.com/NicoTF/instantmsg-mcp/internal/media"
+	"github.com/NicoTF/instantmsg-mcp/internal/observability"
 	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 )
 
@@ -96,6 +97,9 @@ type Dependencies struct {
 	// Notifier receives ingester events for wait_for_events and
 	// resources/updated. When nil, one is created.
 	Notifier *Notifier
+	// Metrics records Prometheus tool, send and HTTP metrics. When nil, metrics
+	// are disabled (tests).
+	Metrics *observability.Metrics
 	// Now is the clock used by policy evaluation and audit. Defaults to
 	// time.Now.
 	Now func() time.Time
@@ -180,9 +184,10 @@ func New(cfg Config, logger *slog.Logger, deps Dependencies) *Server {
 		mux.Handle("/mcp", auth.HTTPMiddleware(deps.Tokens, options)(mcpHandler))
 	}
 
+	handler := withTraceContext(requestLogger(logger, mux))
 	server.httpServer = &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           withTraceContext(requestLogger(logger, mux)),
+		Handler:           observability.HTTPMiddleware(handler, deps.Metrics, "msgmcp.gateway"),
 		ReadHeaderTimeout: 5 * time.Second,
 		// Media uploads are base64 JSON and can be tens of megabytes.
 		ReadTimeout: 120 * time.Second,

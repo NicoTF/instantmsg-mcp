@@ -39,6 +39,13 @@ func runGateway(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 
+	telemetry, err := startTelemetry(ctx, cfg, logger, cfg.Observability.ServiceName, "")
+	if err != nil {
+		logger.Error("configure observability", "error", err)
+		return 1
+	}
+	defer telemetry.Close()
+
 	if cfg.Gateway.IngestEnabled && cfg.Database.MaxConns < 2 {
 		logger.Error("database.max_conns must be at least 2 while the ingester is enabled (set gateway.ingest_enabled=false to disable it)")
 		return 1
@@ -119,7 +126,8 @@ func runGateway(ctx context.Context, args []string, stderr io.Writer) int {
 			DownloadMaxBytes: cfg.Gateway.MediaDownloadBytes,
 			ResourceMaxBytes: cfg.Gateway.MediaResourceBytes,
 		},
-		Now: time.Now,
+		Metrics: telemetry.metrics,
+		Now:     time.Now,
 	})
 
 	if cfg.Gateway.IngestEnabled {
@@ -127,6 +135,7 @@ func runGateway(ctx context.Context, args []string, stderr io.Writer) int {
 			Logger:              logger,
 			Notifier:            server.Notifier(),
 			ContactSyncInterval: cfg.Gateway.ContactSyncDuration,
+			Metrics:             telemetry.metrics,
 		})
 		go func() {
 			if err := ingester.Run(ctx); err != nil && ctx.Err() == nil {

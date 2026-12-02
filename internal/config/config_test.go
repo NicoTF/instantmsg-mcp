@@ -302,3 +302,80 @@ func TestLoadConfirmationKey(t *testing.T) {
 		t.Fatal("Load with an invalid confirmation key should fail")
 	}
 }
+
+func TestLoadObservabilityDefaults(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Observability.MetricsListen != "127.0.0.1:8081" {
+		t.Errorf("metrics listen = %q", cfg.Observability.MetricsListen)
+	}
+	if cfg.Observability.OTLPEndpoint != "" {
+		t.Errorf("otlp endpoint = %q", cfg.Observability.OTLPEndpoint)
+	}
+	if cfg.Observability.TraceSampleRatio != 1 {
+		t.Errorf("trace sample ratio = %v", cfg.Observability.TraceSampleRatio)
+	}
+	if cfg.Observability.ServiceName != "msgmcp" || cfg.Observability.Environment != "development" {
+		t.Errorf("unexpected observability defaults: %+v", cfg.Observability)
+	}
+}
+
+func TestLoadObservabilityEnv(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+	t.Setenv("MSGMCP_OBSERVABILITY_OTLP_ENDPOINT", "http://otel-collector:4318/v1/traces")
+	t.Setenv("MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO", "0.25")
+	t.Setenv("MSGMCP_OBSERVABILITY_SERVICE_NAME", "msgmcp-gateway")
+	t.Setenv("MSGMCP_OBSERVABILITY_ENVIRONMENT", "production")
+
+	cfg, err := Load(writeConfig(t, "observability:\n  metrics_listen: \"\"\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Observability.MetricsListen != "" {
+		t.Errorf("metrics listen = %q, want disabled", cfg.Observability.MetricsListen)
+	}
+	if cfg.Observability.OTLPEndpoint != "http://otel-collector:4318/v1/traces" {
+		t.Errorf("otlp endpoint = %q", cfg.Observability.OTLPEndpoint)
+	}
+	if cfg.Observability.TraceSampleRatio != 0.25 {
+		t.Errorf("trace sample ratio = %v", cfg.Observability.TraceSampleRatio)
+	}
+	if cfg.Observability.ServiceName != "msgmcp-gateway" || cfg.Observability.Environment != "production" {
+		t.Errorf("unexpected observability config: %+v", cfg.Observability)
+	}
+}
+
+func TestLoadObservabilityValidation(t *testing.T) {
+	cases := map[string]string{
+		"invalid listen": `observability:
+  metrics_listen: "not-an-address"
+`,
+		"invalid endpoint": `observability:
+  otlp_endpoint: "collector:4318"
+`,
+		"invalid ratio": `observability:
+  trace_sample_ratio: 1.5
+`,
+		"empty service name": `observability:
+  service_name: ""
+`,
+		"empty environment": `observability:
+  environment: ""
+`,
+	}
+	for name, yaml := range cases {
+		t.Run(name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+			if _, err := Load(writeConfig(t, yaml)); err == nil {
+				t.Fatal("Load should fail")
+			}
+		})
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strings"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 type traceIDKey struct{}
@@ -20,10 +22,14 @@ func withTraceContext(next http.Handler) http.Handler {
 	})
 }
 
-// traceIDFromContext returns the trace id stored by withTraceContext.
+// traceIDFromContext returns the trace id stored by withTraceContext, or the
+// active OpenTelemetry span's trace id when tracing is enabled.
 func traceIDFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
+	}
+	if spanContext := trace.SpanContextFromContext(ctx); spanContext.IsValid() {
+		return spanContext.TraceID().String()
 	}
 	if value, ok := ctx.Value(traceIDKey{}).(string); ok {
 		return value

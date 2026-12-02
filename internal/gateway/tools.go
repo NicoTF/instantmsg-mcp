@@ -19,6 +19,7 @@ import (
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
 	"github.com/NicoTF/instantmsg-mcp/internal/media"
+	"github.com/NicoTF/instantmsg-mcp/internal/observability"
 	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 )
 
@@ -173,6 +174,7 @@ type tools struct {
 	media         *media.Cache
 	mediaConfig   MediaConfig
 	notifier      *Notifier
+	metrics       *observability.Metrics
 	now           func() time.Time
 	defaultPolicy *policy.Snapshot
 }
@@ -193,6 +195,7 @@ func newTools(connectors *connector.Registry, logger *slog.Logger, deps Dependen
 		media:         deps.Media,
 		mediaConfig:   deps.MediaConfig,
 		notifier:      deps.Notifier,
+		metrics:       deps.Metrics,
 		now:           now,
 		defaultPolicy: policy.Default(),
 	}
@@ -857,6 +860,7 @@ func (t *tools) chatKind(ctx context.Context, client connectorv1.ConnectorServic
 
 // recordAudit appends one record. Callers decide whether a failure is fatal.
 func (t *tools) recordAudit(ctx context.Context, req *mcp.CallToolRequest, tool, accountID, chatID, outcome, errorCode string, args any, preview map[string]any) error {
+	t.metrics.IncSend(outcome)
 	if t.audit == nil {
 		return nil
 	}

@@ -87,6 +87,12 @@ services:
       MSGMCP_OAUTH_ALGORITHMS: ${MSGMCP_OAUTH_ALGORITHMS:-RS256,PS256,ES256,EdDSA}
       MSGMCP_OAUTH_CLOCK_SKEW: ${MSGMCP_OAUTH_CLOCK_SKEW:-30s}
       MSGMCP_OAUTH_ALLOW_STATIC_TOKENS: ${MSGMCP_OAUTH_ALLOW_STATIC_TOKENS:-true}
+      # Observability (M6). The metrics listener is unpublished; Prometheus
+      # reaches it over the internal observability network.
+      MSGMCP_OBSERVABILITY_METRICS_LISTEN: ${MSGMCP_OBSERVABILITY_METRICS_LISTEN:-0.0.0.0:8081}
+      MSGMCP_OBSERVABILITY_OTLP_ENDPOINT: ${MSGMCP_OBSERVABILITY_OTLP_ENDPOINT:-}
+      MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO: ${MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO:-1.0}
+      MSGMCP_OBSERVABILITY_ENVIRONMENT: ${MSGMCP_OBSERVABILITY_ENVIRONMENT:-production}
       MSGMCP_LOG_LEVEL: ${MSGMCP_LOG_LEVEL:-info}
       MSGMCP_LOG_FORMAT: ${MSGMCP_LOG_FORMAT:-json}
     volumes:
@@ -108,6 +114,7 @@ services:
     networks:
       - backend
       - frontend
+      - observability
 
   connector-telegram:
     <<: *app
@@ -124,6 +131,10 @@ services:
       MSGMCP_TELEGRAM_SESSION_KEY: ${TELEGRAM_SESSION_KEY:-}
       MSGMCP_TELEGRAM_SEND_ALLOWLIST: ${TELEGRAM_SEND_ALLOWLIST:-}
       MSGMCP_TELEGRAM_GRPC_LISTEN: 0.0.0.0:9090
+      MSGMCP_OBSERVABILITY_METRICS_LISTEN: ${MSGMCP_OBSERVABILITY_METRICS_LISTEN:-0.0.0.0:8081}
+      MSGMCP_OBSERVABILITY_OTLP_ENDPOINT: ${MSGMCP_OBSERVABILITY_OTLP_ENDPOINT:-}
+      MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO: ${MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO:-1.0}
+      MSGMCP_OBSERVABILITY_ENVIRONMENT: ${MSGMCP_OBSERVABILITY_ENVIRONMENT:-production}
       MSGMCP_LOG_LEVEL: ${MSGMCP_LOG_LEVEL:-info}
       MSGMCP_LOG_FORMAT: ${MSGMCP_LOG_FORMAT:-json}
     depends_on:
@@ -138,6 +149,7 @@ services:
     networks:
       - backend
       - egress
+      - observability
 
   connector-whatsapp:
     <<: *app
@@ -151,6 +163,10 @@ services:
       MSGMCP_WHATSAPP_SEND_ALLOWLIST: ${WHATSAPP_SEND_ALLOWLIST:-}
       MSGMCP_WHATSAPP_PAIR_SYNC_TIMEOUT: ${WHATSAPP_PAIR_SYNC_TIMEOUT:-120s}
       MSGMCP_WHATSAPP_GRPC_LISTEN: 0.0.0.0:9090
+      MSGMCP_OBSERVABILITY_METRICS_LISTEN: ${MSGMCP_OBSERVABILITY_METRICS_LISTEN:-0.0.0.0:8081}
+      MSGMCP_OBSERVABILITY_OTLP_ENDPOINT: ${MSGMCP_OBSERVABILITY_OTLP_ENDPOINT:-}
+      MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO: ${MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO:-1.0}
+      MSGMCP_OBSERVABILITY_ENVIRONMENT: ${MSGMCP_OBSERVABILITY_ENVIRONMENT:-production}
       MSGMCP_LOG_LEVEL: ${MSGMCP_LOG_LEVEL:-info}
       MSGMCP_LOG_FORMAT: ${MSGMCP_LOG_FORMAT:-json}
     depends_on:
@@ -165,6 +181,7 @@ services:
     networks:
       - backend
       - egress
+      - observability
 
 volumes:
   pgdata:
@@ -177,3 +194,8 @@ networks:
     driver: bridge
   egress:
     driver: bridge
+  # Internal network for Prometheus scraping and OTLP export. It is unused when
+  # the observability profile is not started.
+  observability:
+    driver: bridge
+    internal: true

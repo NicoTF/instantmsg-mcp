@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -58,4 +61,47 @@ func TestDialInProcess(t *testing.T) {
 
 	// Cleanup must be safe to call more than once.
 	stop()
+}
+
+func TestBufconnPropagatesTraceContext(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(previous)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	conn, stop, err := DialInProcess(context.Background(), stubConnector{})
+	if err != nil {
+		t.Fatalf("DialInProcess: %v", err)
+	}
+	t.Cleanup(stop)
+	client := NewClient(conn)
+
+	ctx, parent := provider.Tracer("test").Start(context.Background(), "parent")
+	if _, err := client.Describe(ctx, &connectorv1.DescribeRequest{}); err != nil {
+		t.Fatalf("Describe: %v", err)
+	}
+	parent.End()
+
+	parentTraceID := parent.SpanContext().TraceID()
+	var connectorSpan *tracetest.SpanStub
+	for _, span := range exporter.GetSpans() {
+		if span.Name == "parent" {
+			continue
+		}
+		if span.Parent.TraceID() == parentTraceID {
+			copied := span
+			connectorSpan = &copied
+			break
+		}
+	}
+	if connectorSpan == nil {
+		t.Fatalf("connector span not linked to client trace; spans: %v", exporter.GetSpans())
+	}
+	if connectorSpan.SpanContext.TraceID() != parentTraceID {
+		t.Fatalf("connector trace id = %s, want %s", connectorSpan.SpanContext.TraceID(), parentTraceID)
+	}
 }

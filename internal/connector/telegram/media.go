@@ -63,7 +63,7 @@ func (s *Service) sendMediaMessage(ctx context.Context, req *connectorv1.SendReq
 	upload := uploader.NewUploader(s.runtime.API())
 	file, err := upload.FromBytes(ctx, name, content.GetData())
 	if err != nil {
-		return nil, rpcError(err)
+		return nil, s.rpcError(err)
 	}
 
 	media := buildInputMedia(kind, content, name, file)
@@ -78,7 +78,7 @@ func (s *Service) sendMediaMessage(ctx context.Context, req *connectorv1.SendReq
 	}
 	updates, sendErr := s.runtime.API().MessagesSendMedia(ctx, request)
 	if sendErr != nil {
-		return nil, rpcError(sendErr)
+		return nil, s.rpcError(sendErr)
 	}
 	nativeID, err := unpack.MessageID(updates, nil)
 	if err != nil {
@@ -204,7 +204,7 @@ func (s *Service) DownloadMedia(req *connectorv1.DownloadMediaRequest, stream co
 		size:     size,
 	}
 	if _, err := downloader.NewDownloader().Download(s.runtime.API(), location).Stream(stream.Context(), writer); err != nil {
-		return rpcError(err)
+		return s.rpcError(err)
 	}
 	if writer.offset == 0 {
 		if err := writer.sendHeader(); err != nil {
@@ -231,7 +231,7 @@ func (s *Service) fetchMessage(ctx context.Context, peer peers.Peer, messageID i
 		})
 	}
 	if err != nil {
-		return nil, rpcError(err)
+		return nil, s.rpcError(err)
 	}
 	for _, message := range unwrapMessages(response) {
 		value, ok := message.(*tg.Message)
@@ -348,7 +348,7 @@ func (s *Service) ListContacts(ctx context.Context, req *connectorv1.ListContact
 	}
 	response, err := s.runtime.API().ContactsGetContacts(ctx, 0)
 	if err != nil {
-		return nil, rpcError(err)
+		return nil, s.rpcError(err)
 	}
 	data, ok := response.(*tg.ContactsContacts)
 	if !ok {

@@ -38,6 +38,15 @@ func statusInternal(error) error {
 	return status.Error(codes.Internal, "internal error")
 }
 
+// rpcError records FLOOD_WAIT metrics before mapping the error to a stable
+// gRPC status.
+func (s *Service) rpcError(err error) error {
+	if duration, ok := tgerr.AsFloodWait(err); ok {
+		s.metrics.ObserveFloodWait(s.accountID, "telegram", duration.Seconds())
+	}
+	return rpcError(err)
+}
+
 // rpcError maps Telegram and context errors to stable gRPC codes without
 // forwarding platform messages, which may contain untrusted data.
 func rpcError(err error) error {

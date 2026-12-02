@@ -27,12 +27,13 @@ import (
 
 // Config is the full msgmcp configuration.
 type Config struct {
-	Log      Log      `koanf:"log"`
-	Database Database `koanf:"database"`
-	Gateway  Gateway  `koanf:"gateway"`
-	OAuth    OAuth    `koanf:"oauth"`
-	Telegram Telegram `koanf:"telegram"`
-	WhatsApp WhatsApp `koanf:"whatsapp"`
+	Log           Log           `koanf:"log"`
+	Database      Database      `koanf:"database"`
+	Gateway       Gateway       `koanf:"gateway"`
+	OAuth         OAuth         `koanf:"oauth"`
+	Observability Observability `koanf:"observability"`
+	Telegram      Telegram      `koanf:"telegram"`
+	WhatsApp      WhatsApp      `koanf:"whatsapp"`
 }
 
 // Log configures logging.
@@ -134,6 +135,24 @@ type OAuth struct {
 	ClockSkewDuration time.Duration `koanf:"-"`
 }
 
+// Observability configures Prometheus metrics and OpenTelemetry traces. An
+// empty MetricsListen disables the metrics endpoint; an empty OTLPEndpoint
+// disables trace export (spans are still created and propagated).
+type Observability struct {
+	// MetricsListen is the host:port serving /metrics. It is unauthenticated:
+	// keep it on loopback or an internal network.
+	MetricsListen string `koanf:"metrics_listen"`
+	// OTLPEndpoint is the full OTLP/HTTP traces endpoint, for example
+	// http://otel-collector:4318/v1/traces. Empty disables the exporter.
+	OTLPEndpoint string `koanf:"otlp_endpoint"`
+	// TraceSampleRatio is the root span sampling ratio between 0 and 1.
+	TraceSampleRatio float64 `koanf:"trace_sample_ratio"`
+	// ServiceName overrides the OpenTelemetry service.name resource attribute.
+	ServiceName string `koanf:"service_name"`
+	// Environment is the deployment environment resource attribute.
+	Environment string `koanf:"environment"`
+}
+
 // Telegram configures the Telegram connector and login commands. The gateway
 // does not require these fields, so they are validated by ValidateTelegram.
 type Telegram struct {
@@ -196,40 +215,45 @@ type WhatsApp struct {
 }
 
 var defaults = map[string]any{
-	"log.level":                      "info",
-	"log.format":                     "json",
-	"database.max_conns":             10,
-	"gateway.listen":                 "127.0.0.1:8080",
-	"gateway.public_url":             "http://127.0.0.1:8080",
-	"gateway.shutdown_timeout":       "10s",
-	"gateway.fake_connector":         false,
-	"gateway.policy_file":            "",
-	"gateway.confirmation_ttl":       "5m",
-	"gateway.media_cache_dir":        "./data/media",
-	"gateway.media_cache_max_mb":     512,
-	"gateway.media_inline_max_kb":    1024,
-	"gateway.media_upload_max_mb":    25,
-	"gateway.media_download_max_mb":  25,
-	"gateway.media_resource_max_mb":  25,
-	"gateway.max_request_mb":         40,
-	"gateway.ingest_enabled":         true,
-	"gateway.contact_sync_interval":  "15m",
-	"oauth.issuer":                   "",
-	"oauth.audience":                 "",
-	"oauth.jwks_url":                 "",
-	"oauth.algorithms":               []string{"RS256", "PS256", "ES256", "EdDSA"},
-	"oauth.clock_skew":               "30s",
-	"oauth.allow_static_tokens":      true,
-	"telegram.account_id":            "tg:personal",
-	"telegram.mode":                  "user",
-	"telegram.grpc_listen":           "127.0.0.1:9090",
-	"telegram.max_flood_wait":        "30s",
-	"telegram.rate_limit_per_second": 20,
-	"telegram.rate_limit_burst":      20,
-	"whatsapp.account_id":            "wa:main",
-	"whatsapp.grpc_listen":           "127.0.0.1:9091",
-	"whatsapp.store_schema":          "wa_store",
-	"whatsapp.pair_sync_timeout":     "120s",
+	"log.level":                        "info",
+	"log.format":                       "json",
+	"database.max_conns":               10,
+	"gateway.listen":                   "127.0.0.1:8080",
+	"gateway.public_url":               "http://127.0.0.1:8080",
+	"gateway.shutdown_timeout":         "10s",
+	"gateway.fake_connector":           false,
+	"gateway.policy_file":              "",
+	"gateway.confirmation_ttl":         "5m",
+	"gateway.media_cache_dir":          "./data/media",
+	"gateway.media_cache_max_mb":       512,
+	"gateway.media_inline_max_kb":      1024,
+	"gateway.media_upload_max_mb":      25,
+	"gateway.media_download_max_mb":    25,
+	"gateway.media_resource_max_mb":    25,
+	"gateway.max_request_mb":           40,
+	"gateway.ingest_enabled":           true,
+	"gateway.contact_sync_interval":    "15m",
+	"oauth.issuer":                     "",
+	"oauth.audience":                   "",
+	"oauth.jwks_url":                   "",
+	"oauth.algorithms":                 []string{"RS256", "PS256", "ES256", "EdDSA"},
+	"oauth.clock_skew":                 "30s",
+	"oauth.allow_static_tokens":        true,
+	"observability.metrics_listen":     "127.0.0.1:8081",
+	"observability.otlp_endpoint":      "",
+	"observability.trace_sample_ratio": 1.0,
+	"observability.service_name":       "msgmcp",
+	"observability.environment":        "development",
+	"telegram.account_id":              "tg:personal",
+	"telegram.mode":                    "user",
+	"telegram.grpc_listen":             "127.0.0.1:9090",
+	"telegram.max_flood_wait":          "30s",
+	"telegram.rate_limit_per_second":   20,
+	"telegram.rate_limit_burst":        20,
+	"whatsapp.account_id":              "wa:main",
+	"whatsapp.grpc_listen":             "127.0.0.1:9091",
+	"whatsapp.store_schema":            "wa_store",
+	"whatsapp.pair_sync_timeout":       "120s",
 }
 
 // envKeys maps the supported environment variables to koanf keys. Empty values
@@ -263,6 +287,12 @@ var envKeys = map[string]string{ //nolint:gosec // environment variable names, n
 	"MSGMCP_OAUTH_JWKS_URL":            "oauth.jwks_url",
 	"MSGMCP_OAUTH_CLOCK_SKEW":          "oauth.clock_skew",
 	"MSGMCP_OAUTH_ALLOW_STATIC_TOKENS": "oauth.allow_static_tokens",
+
+	"MSGMCP_OBSERVABILITY_METRICS_LISTEN":     "observability.metrics_listen",
+	"MSGMCP_OBSERVABILITY_OTLP_ENDPOINT":      "observability.otlp_endpoint",
+	"MSGMCP_OBSERVABILITY_TRACE_SAMPLE_RATIO": "observability.trace_sample_ratio",
+	"MSGMCP_OBSERVABILITY_SERVICE_NAME":       "observability.service_name",
+	"MSGMCP_OBSERVABILITY_ENVIRONMENT":        "observability.environment",
 
 	"MSGMCP_TELEGRAM_ACCOUNT_ID":            "telegram.account_id",
 	"MSGMCP_TELEGRAM_MODE":                  "telegram.mode",
@@ -419,6 +449,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.validateOAuth(); err != nil {
+		return err
+	}
+	if err := c.validateObservability(); err != nil {
 		return err
 	}
 	return nil
@@ -586,6 +619,40 @@ func (c *Config) validateOAuth() error {
 		return errors.New("oauth.clock_skew: must be between 0 and 5m")
 	}
 	o.ClockSkewDuration = skew
+	return nil
+}
+
+// validateObservability validates the metrics listener, OTLP endpoint and
+// trace sampling settings.
+func (c *Config) validateObservability() error {
+	o := &c.Observability
+	o.MetricsListen = strings.TrimSpace(o.MetricsListen)
+	if o.MetricsListen != "" {
+		if err := validateListen(o.MetricsListen); err != nil {
+			return fmt.Errorf("observability.metrics_listen: %w", err)
+		}
+	}
+
+	o.OTLPEndpoint = strings.TrimSpace(o.OTLPEndpoint)
+	if o.OTLPEndpoint != "" {
+		parsed, err := url.Parse(o.OTLPEndpoint)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return errors.New("observability.otlp_endpoint: must be an absolute http(s) URL")
+		}
+	}
+
+	if o.TraceSampleRatio < 0 || o.TraceSampleRatio > 1 {
+		return fmt.Errorf("observability.trace_sample_ratio: must be between 0 and 1, got %v", o.TraceSampleRatio)
+	}
+
+	o.ServiceName = strings.TrimSpace(o.ServiceName)
+	if o.ServiceName == "" {
+		return errors.New("observability.service_name: must not be empty")
+	}
+	o.Environment = strings.TrimSpace(o.Environment)
+	if o.Environment == "" {
+		return errors.New("observability.environment: must not be empty")
+	}
 	return nil
 }
 

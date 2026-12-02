@@ -22,6 +22,7 @@ import (
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector/persistence"
+	"github.com/NicoTF/instantmsg-mcp/internal/observability"
 )
 
 const (
@@ -43,6 +44,7 @@ type Service struct {
 	allowlist map[string]struct{}
 	runtime   *Runtime
 	logger    *slog.Logger
+	metrics   *observability.Metrics
 	now       func() time.Time
 }
 
@@ -64,6 +66,13 @@ func NewService(accountID, mode string, allowlist []string, runtime *Runtime, lo
 		logger:    logger,
 		now:       time.Now,
 	}
+}
+
+// WithMetrics attaches process metrics. It returns the same service so it can
+// be chained after NewService.
+func (s *Service) WithMetrics(metrics *observability.Metrics) *Service {
+	s.metrics = metrics
+	return s
 }
 
 // Describe implements ConnectorService.
@@ -105,7 +114,7 @@ func (s *Service) ListChats(ctx context.Context, req *connectorv1.ListChatsReque
 	}
 	response, err := s.runtime.API().MessagesGetDialogs(ctx, request)
 	if err != nil {
-		return nil, rpcError(err)
+		return nil, s.rpcError(err)
 	}
 	data := unwrapDialogs(response)
 	if len(data.dialogs) == 0 {
@@ -198,7 +207,7 @@ func (s *Service) fetchHistory(ctx context.Context, peer peers.Peer, req *connec
 			Limit:    limit,
 		})
 		if err != nil {
-			return rpcError(err)
+			return s.rpcError(err)
 		}
 		rawMessages := unwrapMessages(response)
 		for _, raw := range rawMessages {
@@ -311,7 +320,7 @@ func (s *Service) Send(ctx context.Context, req *connectorv1.SendRequest) (*conn
 
 	updates, sendErr := s.runtime.API().MessagesSendMessage(ctx, sendRequest)
 	if sendErr != nil {
-		return nil, rpcError(sendErr)
+		return nil, s.rpcError(sendErr)
 	}
 	nativeID, err := unpack.MessageID(updates, nil)
 	if err != nil {
@@ -361,14 +370,14 @@ func (s *Service) MarkRead(ctx context.Context, req *connectorv1.MarkReadRequest
 			Channel: channel.InputChannel(),
 			MaxID:   upTo,
 		}); err != nil {
-			return nil, rpcError(err)
+			return nil, s.rpcError(err)
 		}
 	default:
 		if _, err := s.runtime.API().MessagesReadHistory(ctx, &tg.MessagesReadHistoryRequest{
 			Peer:  peer.InputPeer(),
 			MaxID: upTo,
 		}); err != nil {
-			return nil, rpcError(err)
+			return nil, s.rpcError(err)
 		}
 	}
 	return &connectorv1.MarkReadResponse{Ack: &connectorv1.Ack{AcknowledgedAt: timestamppb.New(s.now().UTC())}}, nil
@@ -422,7 +431,7 @@ func (s *Service) resolvePeer(ctx context.Context, chat ChatRef) (peers.Peer, er
 		if tgerr.Is(err, "PEER_ID_INVALID", "CHANNEL_INVALID", "USER_ID_INVALID") {
 			return nil, notFound("chat not found")
 		}
-		return nil, rpcError(err)
+		return nil, s.rpcError(err)
 	}
 	return peer, nil
 }

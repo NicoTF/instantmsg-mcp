@@ -3,6 +3,10 @@ package telegram
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gotd/td/tgerr"
@@ -11,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
+	"github.com/NicoTF/instantmsg-mcp/internal/observability"
 )
 
 func TestRPCErrorFloodWait(t *testing.T) {
@@ -93,5 +98,21 @@ func TestSendDeniesRecipientOutsideAllowlist(t *testing.T) {
 	})
 	if got := status.Code(err); got != codes.PermissionDenied {
 		t.Fatalf("code = %v, want PermissionDenied (err = %v)", got, err)
+	}
+}
+
+func TestServiceRPCErrorRecordsFloodWaitMetric(t *testing.T) {
+	metrics := observability.NewMetrics("dev", "test")
+	service := &Service{accountID: "tg:test", metrics: metrics}
+	_ = service.rpcError(tgerr.New(420, "FLOOD_WAIT_30"))
+
+	recorder := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body, err := io.ReadAll(recorder.Body)
+	if err != nil {
+		t.Fatalf("read metrics: %v", err)
+	}
+	if !strings.Contains(string(body), `flood_wait_seconds_count{account="tg:test",connector="telegram"} 1`) {
+		t.Fatalf("flood wait metric missing:\n%s", body)
 	}
 }
