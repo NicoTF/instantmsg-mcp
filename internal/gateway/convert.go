@@ -179,6 +179,7 @@ func mediaRefViewFromProto(ref *connectorv1.MediaRef) *mediaRefView {
 	}
 	return &mediaRefView{
 		MediaID:   ref.GetMediaId(),
+		URI:       MediaResourceURI(ref.GetMediaId()),
 		MimeType:  ref.GetMimeType(),
 		FileName:  ref.GetFileName(),
 		SizeBytes: ref.GetSizeBytes(),

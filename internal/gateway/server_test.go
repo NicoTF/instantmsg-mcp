@@ -23,11 +23,13 @@ func (f fakePinger) Ping(context.Context) error {
 func newTestServer(t *testing.T, pinger Pinger) *Server {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return New(Config{
+	server := New(Config{
 		Listen:          "127.0.0.1:0",
 		PublicURL:       "http://127.0.0.1:8080",
 		ShutdownTimeout: 2 * time.Second,
 	}, logger, Dependencies{Pinger: pinger})
+	t.Cleanup(server.Close)
+	return server
 }
 
 func TestHealthAndReadiness(t *testing.T) {

@@ -57,6 +57,27 @@ const (
 	messageKindUnknown  MessageKind = "unknown"
 )
 
+// SearchLanguage selects the full-text search configuration.
+type SearchLanguage string
+
+const (
+	searchLanguageAuto    SearchLanguage = "auto"
+	searchLanguageItalian SearchLanguage = "italian"
+	searchLanguageSimple  SearchLanguage = "simple"
+)
+
+// EventType is the exposed normalized event category.
+type EventType string
+
+const (
+	eventTypeMessageNew     EventType = "message.new"
+	eventTypeMessageEdited  EventType = "message.edited"
+	eventTypeMessageDeleted EventType = "message.deleted"
+	eventTypeReceipt        EventType = "receipt"
+	eventTypeChatUpdated    EventType = "chat.updated"
+	eventTypeAccountStatus  EventType = "account.status"
+)
+
 // Formatting is an input markup syntax supported by a connector account.
 type Formatting string
 
@@ -87,6 +108,13 @@ func typeSchemas() map[reflect.Type]*jsonschema.Schema {
 		}},
 		reflect.TypeFor[Formatting](): {Type: "string", Enum: []any{
 			formattingMarkdown, formattingWhatsApp, formattingHTML, formattingUnknown,
+		}},
+		reflect.TypeFor[SearchLanguage](): {Type: "string", Enum: []any{
+			searchLanguageAuto, searchLanguageItalian, searchLanguageSimple,
+		}},
+		reflect.TypeFor[EventType](): {Type: "string", Enum: []any{
+			eventTypeMessageNew, eventTypeMessageEdited, eventTypeMessageDeleted,
+			eventTypeReceipt, eventTypeChatUpdated, eventTypeAccountStatus,
 		}},
 	}
 }

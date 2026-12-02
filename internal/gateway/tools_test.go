@@ -22,18 +22,27 @@ type errorEnvelope struct {
 func TestMCPToolsList(t *testing.T) {
 	session := newAuthedSession(t, nil)
 	want := map[string]bool{
-		"list_accounts": false,
-		"list_chats":    false,
-		"get_chat":      false,
-		"get_messages":  false,
-		"send_message":  false,
-		"mark_read":     false,
+		"list_accounts":   false,
+		"list_chats":      false,
+		"get_chat":        false,
+		"get_messages":    false,
+		"search_messages": false,
+		"search_contacts": false,
+		"wait_for_events": false,
+		"get_media":       false,
+		"send_message":    false,
+		"send_media":      false,
+		"mark_read":       false,
 	}
 	readOnly := map[string]bool{
-		"list_accounts": true,
-		"list_chats":    true,
-		"get_chat":      true,
-		"get_messages":  true,
+		"list_accounts":   true,
+		"list_chats":      true,
+		"get_chat":        true,
+		"get_messages":    true,
+		"search_messages": true,
+		"search_contacts": true,
+		"wait_for_events": true,
+		"get_media":       true,
 	}
 	for tool, err := range session.Tools(t.Context(), nil) {
 		if err != nil {

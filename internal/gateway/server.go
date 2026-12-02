@@ -22,6 +22,7 @@ import (
 	"github.com/NicoTF/instantmsg-mcp/internal/audit"
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
+	"github.com/NicoTF/instantmsg-mcp/internal/media"
 	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 )
 
@@ -41,6 +42,9 @@ type Config struct {
 	// OAuth, when non-nil, enables OAuth 2.0 Protected Resource Metadata and
 	// advertises it in authentication challenges.
 	OAuth *OAuthMetadata
+	// MaxRequestBodyBytes bounds the MCP HTTP request body. Media uploads are
+	// base64 encoded, so this must be larger than the media upload limit.
+	MaxRequestBodyBytes int64
 }
 
 // OAuthMetadata describes the protected resource published under
@@ -83,6 +87,15 @@ type Dependencies struct {
 	// Confirmations signs MRTR confirmation state. When nil, policies that
 	// require confirmation fail closed.
 	Confirmations *Confirmation
+	// Messages is the gateway read model used by search and event tools.
+	Messages MessageStore
+	// Media is the on-disk media cache. When nil, downloads are not cached.
+	Media *media.Cache
+	// MediaConfig carries the media limits for the MCP tools.
+	MediaConfig MediaConfig
+	// Notifier receives ingester events for wait_for_events and
+	// resources/updated. When nil, one is created.
+	Notifier *Notifier
 	// Now is the clock used by policy evaluation and audit. Defaults to
 	// time.Now.
 	Now func() time.Time
@@ -114,6 +127,12 @@ func New(cfg Config, logger *slog.Logger, deps Dependencies) *Server {
 		}
 	}
 
+	if deps.Notifier == nil {
+		deps.Notifier = NewNotifier(logger)
+	}
+	if cfg.MaxRequestBodyBytes <= 0 {
+		cfg.MaxRequestBodyBytes = 1 << 20
+	}
 	server := &Server{
 		config: cfg,
 		logger: logger,
@@ -142,13 +161,13 @@ func New(cfg Config, logger *slog.Logger, deps Dependencies) *Server {
 	if deps.Tokens == nil {
 		mux.HandleFunc("/mcp", handleMCPNotConfigured)
 	} else {
-		mcpServer := newMCPServer(logger, newTools(deps.Connectors, logger, deps))
+		mcpServer := newMCPServer(logger, newTools(deps.Connectors, logger, deps), deps.Notifier)
 		mcpHandler := mcp.NewStreamableHTTPHandler(
 			func(*http.Request) *mcp.Server { return mcpServer },
 			&mcp.StreamableHTTPOptions{
 				Stateless:                    true,
 				Logger:                       logger,
-				MaxRequestBodyBytes:          1 << 20,
+				MaxRequestBodyBytes:          cfg.MaxRequestBodyBytes,
 				PropagateRequestCancellation: true,
 			},
 		)
@@ -165,9 +184,12 @@ func New(cfg Config, logger *slog.Logger, deps Dependencies) *Server {
 		Addr:              cfg.Listen,
 		Handler:           withTraceContext(requestLogger(logger, mux)),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		// Media uploads are base64 JSON and can be tens of megabytes.
+		ReadTimeout: 120 * time.Second,
+		// Long-lived subscriptions/listen streams and wait_for_events
+		// long-polls must not be cut off by the server.
+		WriteTimeout: 0,
+		IdleTimeout:  120 * time.Second,
 	}
 	return server
 }
@@ -208,6 +230,19 @@ func resourceMetadataURL(publicURL, path string) string {
 	return parsed.String()
 }
 
+// Notifier returns the gateway notifier so the ingester can wake waiters and
+// emit resource updates.
+func (s *Server) Notifier() *Notifier {
+	return s.deps.Notifier
+}
+
+// Close stops background notification work.
+func (s *Server) Close() {
+	if s.deps.Notifier != nil {
+		s.deps.Notifier.Close()
+	}
+}
+
 // Handler returns the HTTP handler. It is mainly useful in tests.
 func (s *Server) Handler() http.Handler {
 	return s.httpServer.Handler
@@ -226,6 +261,7 @@ func (s *Server) Addr() string {
 
 // Run serves HTTP until ctx is canceled, then shuts down gracefully.
 func (s *Server) Run(ctx context.Context) error {
+	defer s.Close()
 	listener, err := net.Listen("tcp", s.config.Listen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", s.config.Listen, err)

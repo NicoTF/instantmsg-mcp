@@ -18,6 +18,7 @@ import (
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector/fake"
+	"github.com/NicoTF/instantmsg-mcp/internal/media"
 	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 	"github.com/NicoTF/instantmsg-mcp/pkg/connectorsdk"
 )
@@ -38,6 +39,17 @@ func (v staticVerifier) Verify(_ context.Context, raw string) (*auth.TokenInfo, 
 		return nil, fmt.Errorf("%w", auth.ErrInvalidToken)
 	}
 	return v.info, nil
+}
+
+func mediaReadVerifier() staticVerifier {
+	return staticVerifier{
+		token: testToken,
+		info: &auth.TokenInfo{
+			Scopes:     []string{auth.ScopeRead, auth.ScopeMedia},
+			Expiration: time.Now().Add(time.Hour),
+			UserID:     "test-token-id",
+		},
+	}
 }
 
 func readVerifier() staticVerifier {
@@ -63,15 +75,19 @@ func newTLSHarness(t *testing.T, connectorServer connectorv1.ConnectorServiceSer
 
 // harnessOptions overrides the default gateway test dependencies.
 type harnessOptions struct {
-	verifier      auth.Verifier
-	policy        PolicySource
-	limits        policy.Limiter
-	audit         audit.Recorder
-	confirmations *Confirmation
-	now           func() time.Time
-	oauth         *OAuthMetadata
-	useTLS        bool
-	accountID     string
+	verifier        auth.Verifier
+	policy          PolicySource
+	limits          policy.Limiter
+	audit           audit.Recorder
+	confirmations   *Confirmation
+	now             func() time.Time
+	oauth           *OAuthMetadata
+	useTLS          bool
+	accountID       string
+	messages        MessageStore
+	mediaCache      *media.Cache
+	mediaConfig     MediaConfig
+	maxRequestBytes int64
 }
 
 // allowSendPolicy is the permissive policy used by the pre-M5 gateway tests. It
@@ -90,6 +106,14 @@ func newGatewayHTTP(t *testing.T, connectorServer connectorv1.ConnectorServiceSe
 }
 
 func newGatewayWithOptions(t *testing.T, connectorServer connectorv1.ConnectorServiceServer, opts harnessOptions) *httptest.Server {
+	t.Helper()
+	_, httpServer := newGatewayServerWithOptions(t, connectorServer, opts)
+	return httpServer
+}
+
+// newGatewayServerWithOptions also returns the gateway server so tests can
+// drive the notifier directly.
+func newGatewayServerWithOptions(t *testing.T, connectorServer connectorv1.ConnectorServiceServer, opts harnessOptions) (*Server, *httptest.Server) {
 	t.Helper()
 	if connectorServer == nil {
 		connectorServer = fake.New()
@@ -121,10 +145,11 @@ func newGatewayWithOptions(t *testing.T, connectorServer connectorv1.ConnectorSe
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := New(Config{
-		Listen:          "127.0.0.1:0",
-		PublicURL:       "http://127.0.0.1:8080",
-		ShutdownTimeout: time.Second,
-		OAuth:           opts.oauth,
+		Listen:              "127.0.0.1:0",
+		PublicURL:           "http://127.0.0.1:8080",
+		ShutdownTimeout:     time.Second,
+		OAuth:               opts.oauth,
+		MaxRequestBodyBytes: opts.maxRequestBytes,
 	}, logger, Dependencies{
 		Pinger:        fakePinger{},
 		Connectors:    registry,
@@ -133,8 +158,12 @@ func newGatewayWithOptions(t *testing.T, connectorServer connectorv1.ConnectorSe
 		Limits:        opts.limits,
 		Audit:         opts.audit,
 		Confirmations: opts.confirmations,
+		Messages:      opts.messages,
+		Media:         opts.mediaCache,
+		MediaConfig:   opts.mediaConfig,
 		Now:           opts.now,
 	})
+	t.Cleanup(server.Close)
 	var httpServer *httptest.Server
 	if opts.useTLS {
 		httpServer = httptest.NewTLSServer(server.Handler())
@@ -142,7 +171,7 @@ func newGatewayWithOptions(t *testing.T, connectorServer connectorv1.ConnectorSe
 		httpServer = httptest.NewServer(server.Handler())
 	}
 	t.Cleanup(httpServer.Close)
-	return httpServer
+	return server, httpServer
 }
 
 func newAuthedHarness(t *testing.T, connectorServer connectorv1.ConnectorServiceServer) (*httptest.Server, string) {

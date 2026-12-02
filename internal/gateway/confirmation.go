@@ -16,6 +16,7 @@ const (
 	confirmationVersion  = 1
 	confirmationAAD      = "msgmcp-confirm-v1"
 	confirmationTool     = "send_message"
+	confirmationMedia    = "send_media"
 	confirmationResponse = "confirm_send"
 	maxConfirmationState = 4096
 )
@@ -34,11 +35,19 @@ type pendingSend struct {
 	TokenID        string `json:"token_id"`
 	AccountID      string `json:"account_id"`
 	ChatID         string `json:"chat_id"`
-	TextHash       string `json:"text_hash"`
-	Format         string `json:"format"`
+	TextHash       string `json:"text_hash,omitempty"`
+	Format         string `json:"format,omitempty"`
 	ReplyToID      string `json:"reply_to_id,omitempty"`
 	IdempotencyKey string `json:"idempotency_key"`
 	ExpiresAt      int64  `json:"expires_at"`
+
+	// Media fields are set by send_media confirmations. TextHash stays empty.
+	MediaHash     string `json:"media_hash,omitempty"`
+	MediaSize     int64  `json:"media_size,omitempty"`
+	MediaKind     string `json:"media_kind,omitempty"`
+	MediaMIME     string `json:"media_mime,omitempty"`
+	MediaFileName string `json:"media_file_name,omitempty"`
+	CaptionHash   string `json:"caption_hash,omitempty"`
 }
 
 // Confirmation signs and verifies the stateless MRTR request state.
@@ -68,7 +77,9 @@ func (c *Confirmation) sign(pending pendingSend) (string, error) {
 		return "", errors.New("gateway: confirmation signer is not configured")
 	}
 	pending.Version = confirmationVersion
-	pending.Tool = confirmationTool
+	if pending.Tool == "" {
+		pending.Tool = confirmationTool
+	}
 	if pending.ExpiresAt == 0 {
 		pending.ExpiresAt = c.now().Add(c.ttl).Unix()
 	}
@@ -105,7 +116,8 @@ func (c *Confirmation) verify(state string) (pendingSend, error) {
 	if err := json.Unmarshal(decoded, &pending); err != nil {
 		return pendingSend{}, ErrConfirmationState
 	}
-	if pending.Version != confirmationVersion || pending.Tool != confirmationTool {
+	if pending.Version != confirmationVersion ||
+		(pending.Tool != confirmationTool && pending.Tool != confirmationMedia) {
 		return pendingSend{}, ErrConfirmationState
 	}
 	if pending.ExpiresAt <= c.now().Unix() {

@@ -18,6 +18,7 @@ import (
 	"github.com/NicoTF/instantmsg-mcp/internal/audit"
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
+	"github.com/NicoTF/instantmsg-mcp/internal/media"
 	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 )
 
@@ -111,6 +112,7 @@ type getMessagesInput struct {
 
 type mediaRefView struct {
 	MediaID   string `json:"media_id"`
+	URI       string `json:"uri,omitempty"`
 	MimeType  string `json:"mime_type,omitempty"`
 	FileName  string `json:"file_name,omitempty"`
 	SizeBytes uint64 `json:"size_bytes,omitempty"`
@@ -167,6 +169,10 @@ type tools struct {
 	limits        policy.Limiter
 	audit         audit.Recorder
 	confirmations *Confirmation
+	messages      MessageStore
+	media         *media.Cache
+	mediaConfig   MediaConfig
+	notifier      *Notifier
 	now           func() time.Time
 	defaultPolicy *policy.Snapshot
 }
@@ -183,6 +189,10 @@ func newTools(connectors *connector.Registry, logger *slog.Logger, deps Dependen
 		limits:        deps.Limits,
 		audit:         deps.Audit,
 		confirmations: deps.Confirmations,
+		messages:      deps.Messages,
+		media:         deps.Media,
+		mediaConfig:   deps.MediaConfig,
+		notifier:      deps.Notifier,
 		now:           now,
 		defaultPolicy: policy.Default(),
 	}
@@ -202,7 +212,16 @@ func (t *tools) listAccounts(ctx context.Context, req *mcp.CallToolRequest, _ li
 	if err := t.requireRead(ctx, req); err != nil {
 		return nil, listAccountsOutput{}, err
 	}
+	accounts, unavailable := t.accountViews(ctx)
+	summary := fmt.Sprintf("%d account(s)", len(accounts))
+	if unavailable > 0 {
+		summary += fmt.Sprintf(", %d unavailable", unavailable)
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, listAccountsOutput{Accounts: accounts}, nil
+}
 
+// accountViews describes every configured account, including unavailable ones.
+func (t *tools) accountViews(ctx context.Context) ([]accountView, int) {
 	accounts := make([]accountView, 0)
 	unavailable := 0
 	for _, entry := range t.connectors.Entries() {
@@ -224,12 +243,7 @@ func (t *tools) listAccounts(ctx context.Context, req *mcp.CallToolRequest, _ li
 		}
 		accounts = append(accounts, accountViewFromInfo(info))
 	}
-
-	summary := fmt.Sprintf("%d account(s)", len(accounts))
-	if unavailable > 0 {
-		summary += fmt.Sprintf(", %d unavailable", unavailable)
-	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, listAccountsOutput{Accounts: accounts}, nil
+	return accounts, unavailable
 }
 
 func (t *tools) listChats(ctx context.Context, req *mcp.CallToolRequest, in listChatsInput) (*mcp.CallToolResult, listChatsOutput, error) {
@@ -310,28 +324,13 @@ func (t *tools) getChat(ctx context.Context, req *mcp.CallToolRequest, in getCha
 	if err := t.requireRead(ctx, req); err != nil {
 		return nil, getChatOutput{}, err
 	}
-	client, err := t.clientForChat(in.ChatID)
+	chat, participants, err := t.chatDetails(ctx, in.ChatID)
 	if err != nil {
 		return nil, getChatOutput{}, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, connectorTimeout)
-	defer cancel()
-	response, err := client.GetChat(callCtx, &connectorv1.GetChatRequest{ChatId: in.ChatID})
-	if err != nil {
-		return nil, getChatOutput{}, toolErrorFromGRPC(err)
-	}
-	details := response.GetDetails()
-	if details == nil || details.GetChat() == nil {
-		return nil, getChatOutput{}, newToolError(codeInternal, "connector returned no chat")
-	}
-	chat := chatViewFromProto(details.GetChat())
-	participants := make([]contactView, 0, len(details.GetParticipants()))
-	for _, participant := range details.GetParticipants() {
-		participants = append(participants, contactViewFromProto(participant))
-	}
 	summary := fmt.Sprintf("chat %s with %d participant(s)", chat.ID, len(participants))
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, getChatOutput{
-		Chat:         &chat,
+		Chat:         chat,
 		Participants: participants,
 	}, nil
 }
