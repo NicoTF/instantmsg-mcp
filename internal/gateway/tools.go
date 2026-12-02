@@ -15,8 +15,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
+	"github.com/NicoTF/instantmsg-mcp/internal/audit"
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
+	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 )
 
 const (
@@ -159,16 +161,45 @@ type markReadOutput struct {
 }
 
 type tools struct {
-	connectors *connector.Registry
-	logger     *slog.Logger
+	connectors    *connector.Registry
+	logger        *slog.Logger
+	policy        PolicySource
+	limits        policy.Limiter
+	audit         audit.Recorder
+	confirmations *Confirmation
+	now           func() time.Time
+	defaultPolicy *policy.Snapshot
 }
 
-func newTools(connectors *connector.Registry, logger *slog.Logger) *tools {
-	return &tools{connectors: connectors, logger: logger}
+func newTools(connectors *connector.Registry, logger *slog.Logger, deps Dependencies) *tools {
+	now := deps.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &tools{
+		connectors:    connectors,
+		logger:        logger,
+		policy:        deps.Policy,
+		limits:        deps.Limits,
+		audit:         deps.Audit,
+		confirmations: deps.Confirmations,
+		now:           now,
+		defaultPolicy: policy.Default(),
+	}
+}
+
+// snapshot returns the policy revision active for this request.
+func (t *tools) snapshot() *policy.Snapshot {
+	if t.policy != nil {
+		if snapshot := t.policy.Current(); snapshot != nil {
+			return snapshot
+		}
+	}
+	return t.defaultPolicy
 }
 
 func (t *tools) listAccounts(ctx context.Context, req *mcp.CallToolRequest, _ listAccountsInput) (*mcp.CallToolResult, listAccountsOutput, error) {
-	if err := requireRead(ctx, req); err != nil {
+	if err := t.requireRead(ctx, req); err != nil {
 		return nil, listAccountsOutput{}, err
 	}
 
@@ -202,7 +233,7 @@ func (t *tools) listAccounts(ctx context.Context, req *mcp.CallToolRequest, _ li
 }
 
 func (t *tools) listChats(ctx context.Context, req *mcp.CallToolRequest, in listChatsInput) (*mcp.CallToolResult, listChatsOutput, error) {
-	if err := requireRead(ctx, req); err != nil {
+	if err := t.requireRead(ctx, req); err != nil {
 		return nil, listChatsOutput{}, err
 	}
 	if strings.TrimSpace(in.AccountID) == "" {
@@ -276,7 +307,7 @@ func (t *tools) listChats(ctx context.Context, req *mcp.CallToolRequest, in list
 }
 
 func (t *tools) getChat(ctx context.Context, req *mcp.CallToolRequest, in getChatInput) (*mcp.CallToolResult, getChatOutput, error) {
-	if err := requireRead(ctx, req); err != nil {
+	if err := t.requireRead(ctx, req); err != nil {
 		return nil, getChatOutput{}, err
 	}
 	client, err := t.clientForChat(in.ChatID)
@@ -306,7 +337,7 @@ func (t *tools) getChat(ctx context.Context, req *mcp.CallToolRequest, in getCha
 }
 
 func (t *tools) getMessages(ctx context.Context, req *mcp.CallToolRequest, in getMessagesInput) (*mcp.CallToolResult, getMessagesOutput, error) {
-	if err := requireRead(ctx, req); err != nil {
+	if err := t.requireRead(ctx, req); err != nil {
 		return nil, getMessagesOutput{}, err
 	}
 	client, err := t.clientForChat(in.ChatID)
@@ -394,50 +425,107 @@ func (t *tools) getMessages(ctx context.Context, req *mcp.CallToolRequest, in ge
 }
 
 func (t *tools) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in sendMessageInput) (*mcp.CallToolResult, sendMessageOutput, error) {
+	args := sendArgs{
+		ChatID:         strings.TrimSpace(in.ChatID),
+		Text:           in.Text,
+		Format:         in.Format,
+		ReplyToID:      in.ReplyToID,
+		IdempotencyKey: strings.TrimSpace(in.IdempotencyKey),
+	}
+	accountID, _ := connector.AccountIDFromChatID(args.ChatID)
 	if err := requireSend(ctx, req); err != nil {
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), asToolError(err))
 		return nil, sendMessageOutput{}, err
 	}
-	if strings.TrimSpace(in.ChatID) == "" {
+	if args.ChatID == "" {
 		return nil, sendMessageOutput{}, invalidArgument("chat_id is required")
 	}
-	if strings.TrimSpace(in.Text) == "" {
+	if strings.TrimSpace(args.Text) == "" {
 		return nil, sendMessageOutput{}, invalidArgument("text is required")
 	}
-	formatting, err := formattingFromString(in.Format)
+	formatting, err := formattingFromString(args.Format)
 	if err != nil {
 		return nil, sendMessageOutput{}, err
 	}
-	accountID, err := connector.AccountIDFromChatID(in.ChatID)
-	if err != nil {
-		return nil, sendMessageOutput{}, invalidArgument("chat_id is malformed")
+	if args.IdempotencyKey != "" {
+		if toolErr := validateIdempotencyKey(args.IdempotencyKey); toolErr != nil {
+			return nil, sendMessageOutput{}, toolErr
+		}
 	}
 	client, err := t.clientForAccount(accountID)
 	if err != nil {
 		return nil, sendMessageOutput{}, err
 	}
-	key := strings.TrimSpace(in.IdempotencyKey)
-	if key == "" {
-		key, err = newIdempotencyKey()
+
+	snapshot := t.snapshot()
+	kind, err := t.chatKind(ctx, client, args.ChatID, snapshot)
+	if err != nil {
+		return nil, sendMessageOutput{}, err
+	}
+	decision := snapshot.DecideSend(policy.SendRequest{
+		AccountID: accountID,
+		ChatID:    args.ChatID,
+		Kind:      kind,
+		Now:       t.now(),
+	})
+	preview := args.preview()
+
+	switch decision.Action {
+	case policy.ActionDeny:
+		toolErr := policyDenied(decision.Reason, "sending is denied by the gateway policy")
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, preview, toolErr)
+		return nil, sendMessageOutput{}, toolErr
+	case policy.ActionConfirm:
+		result, resolvedKey, toolErr := t.confirmSend(ctx, req, args, accountID)
+		if toolErr != nil {
+			return nil, sendMessageOutput{}, toolErr
+		}
+		if result != nil {
+			return result, sendMessageOutput{}, nil
+		}
+		args.IdempotencyKey = resolvedKey
+	}
+
+	if args.IdempotencyKey == "" {
+		args.IdempotencyKey, err = newIdempotencyKey()
 		if err != nil {
 			return nil, sendMessageOutput{}, newToolError(codeInternal, "could not generate idempotency key")
 		}
 	}
+
+	if t.limits != nil {
+		if err := t.limits.Reserve(ctx, snapshot.Limits, accountID, args.ChatID, args.IdempotencyKey); err != nil {
+			toolErr := limitToolError(err)
+			t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, preview, toolErr)
+			return nil, sendMessageOutput{}, toolErr
+		}
+	}
+
+	if err := t.recordAudit(ctx, req, "send_message", accountID, args.ChatID, audit.OutcomeAllowed, "", args, preview); err != nil {
+		t.logger.Error("audit log unavailable; refusing send", "error", err)
+		return nil, sendMessageOutput{}, newToolError(codeInternal, "audit log is unavailable; send refused")
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
 	response, err := client.Send(callCtx, &connectorv1.SendRequest{
 		AccountId:      accountID,
-		ChatId:         in.ChatID,
-		IdempotencyKey: key,
-		ReplyToId:      in.ReplyToID,
+		ChatId:         args.ChatID,
+		IdempotencyKey: args.IdempotencyKey,
+		ReplyToId:      args.ReplyToID,
 		Content: &connectorv1.SendRequest_Text{
 			Text: &connectorv1.TextContent{
-				Body:       in.Text,
+				Body:       args.Text,
 				Formatting: formatting,
 			},
 		},
 	})
 	if err != nil {
-		return nil, sendMessageOutput{}, toolErrorFromGRPC(err)
+		toolErr := toolErrorFromGRPC(err)
+		if recordErr := t.recordAudit(ctx, req, "send_message", accountID, args.ChatID, audit.OutcomeError, toolErr.Code, args, preview); recordErr != nil {
+			t.logger.Error("audit log unavailable after connector error", "error", recordErr)
+		}
+		return nil, sendMessageOutput{}, toolErr
 	}
 	result := response.GetResult()
 	if result == nil {
@@ -447,37 +535,236 @@ func (t *tools) sendMessage(ctx context.Context, req *mcp.CallToolRequest, in se
 		MessageID: result.GetMessageId(),
 		Timestamp: optionalTime(result.GetTimestamp()),
 	}
-	summary := fmt.Sprintf("sent message to %s", in.ChatID)
+	summary := fmt.Sprintf("sent message to %s", args.ChatID)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, output, nil
 }
 
+// sendArgs is the canonical, auditable form of a send request, including the
+// effective idempotency key.
+type sendArgs struct {
+	ChatID         string `json:"chat_id"`
+	Text           string `json:"text"`
+	Format         string `json:"format,omitempty"`
+	ReplyToID      string `json:"reply_to_id,omitempty"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+func (a sendArgs) preview() map[string]any {
+	return map[string]any{
+		"chat_id":         a.ChatID,
+		"format":          a.Format,
+		"reply_to_id":     a.ReplyToID,
+		"text_length":     len([]rune(a.Text)),
+		"idempotency_key": a.IdempotencyKey,
+	}
+}
+
+// confirmSend implements the stateless MRTR confirmation. It returns a result
+// with input requests on the first call, nil when the confirmed send may
+// proceed, or a tool error.
+func (t *tools) confirmSend(ctx context.Context, req *mcp.CallToolRequest, args sendArgs, accountID string) (*mcp.CallToolResult, string, *ToolError) {
+	var responses mcp.InputResponseMap
+	var state string
+	if req.Params != nil {
+		responses = req.Params.InputResponses
+		state = req.Params.RequestState
+	}
+
+	if len(responses) == 0 {
+		if state != "" {
+			toolErr := invalidArgumentReason("confirmation_state", "request_state was provided without input responses")
+			t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), toolErr)
+			return nil, "", toolErr
+		}
+		if t.confirmations == nil {
+			toolErr := policyDenied("confirmation_unavailable", "human confirmation is required but not configured")
+			t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), toolErr)
+			return nil, "", toolErr
+		}
+		if args.IdempotencyKey == "" {
+			key, err := newIdempotencyKey()
+			if err != nil {
+				return nil, "", newToolError(codeInternal, "could not generate idempotency key")
+			}
+			args.IdempotencyKey = key
+		}
+		pending := pendingSend{
+			TokenID:        auditTokenID(ctx, req),
+			AccountID:      accountID,
+			ChatID:         args.ChatID,
+			TextHash:       hashText(args.Text),
+			Format:         args.Format,
+			ReplyToID:      args.ReplyToID,
+			IdempotencyKey: args.IdempotencyKey,
+		}
+		signed, err := t.confirmations.sign(pending)
+		if err != nil {
+			return nil, "", newToolError(codeInternal, "could not sign confirmation state")
+		}
+		preview := args.preview()
+		preview["confirmation_required"] = true
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, preview,
+			&ToolError{Code: "confirmation_required", Message: "human confirmation is required"})
+		return &mcp.CallToolResult{
+			InputRequests: mcp.InputRequestMap{
+				confirmationResponse: &mcp.ElicitParams{
+					Message:         confirmationMessage(args),
+					RequestedSchema: confirmationSchema(),
+				},
+			},
+			RequestState: signed,
+		}, "", nil
+	}
+
+	if t.confirmations == nil {
+		toolErr := policyDenied("confirmation_unavailable", "human confirmation is required but not configured")
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), toolErr)
+		return nil, "", toolErr
+	}
+	verified, err := t.confirmations.verify(state)
+	if err != nil {
+		toolErr := invalidArgumentReason("confirmation_state", "confirmation state is invalid or expired")
+		if errors.Is(err, ErrConfirmationExpired) {
+			toolErr = invalidArgumentReason("confirmation_expired", "confirmation has expired; call the tool again")
+		}
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), toolErr)
+		return nil, "", toolErr
+	}
+
+	// The retry carries the original arguments, which may omit the
+	// idempotency key that was generated for the first call. Reuse the signed
+	// key so the confirmed action stays idempotent.
+	if args.IdempotencyKey == "" {
+		args.IdempotencyKey = verified.IdempotencyKey
+	}
+	pending := pendingSend{
+		TokenID:        auditTokenID(ctx, req),
+		AccountID:      accountID,
+		ChatID:         args.ChatID,
+		TextHash:       hashText(args.Text),
+		Format:         args.Format,
+		ReplyToID:      args.ReplyToID,
+		IdempotencyKey: args.IdempotencyKey,
+	}
+	if verified.TokenID != pending.TokenID ||
+		verified.AccountID != pending.AccountID ||
+		verified.ChatID != pending.ChatID ||
+		verified.TextHash != pending.TextHash ||
+		verified.Format != pending.Format ||
+		verified.ReplyToID != pending.ReplyToID ||
+		verified.IdempotencyKey != pending.IdempotencyKey {
+		toolErr := invalidArgumentReason("confirmation_mismatch", "the confirmed action does not match this request")
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), toolErr)
+		return nil, "", toolErr
+	}
+
+	response, ok := responses[confirmationResponse].(*mcp.ElicitResult)
+	if !ok {
+		toolErr := invalidArgumentReason("confirmation_response", "the confirmation response is malformed")
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), toolErr)
+		return nil, "", toolErr
+	}
+	switch response.Action {
+	case "accept":
+		confirmed, _ := response.Content["confirm"].(bool)
+		if !confirmed {
+			return nil, "", t.declinedConfirmation(ctx, req, args, accountID, args.preview())
+		}
+		return nil, args.IdempotencyKey, nil
+	case "decline":
+		return nil, "", t.declinedConfirmation(ctx, req, args, accountID, args.preview())
+	case "cancel":
+		toolErr := newToolError(codeCanceled, "the user canceled the confirmation")
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), toolErr)
+		return nil, "", toolErr
+	default:
+		toolErr := invalidArgumentReason("confirmation_response", "the confirmation response has an unknown action")
+		t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, args.preview(), toolErr)
+		return nil, "", toolErr
+	}
+}
+
+func (t *tools) declinedConfirmation(ctx context.Context, req *mcp.CallToolRequest, args sendArgs, accountID string, preview map[string]any) *ToolError {
+	toolErr := policyDenied("confirmation_declined", "the user declined the send")
+	t.recordDenied(ctx, req, "send_message", accountID, args.ChatID, args, preview, toolErr)
+	return toolErr
+}
+
+func confirmationMessage(args sendArgs) string {
+	preview := []rune(args.Text)
+	if len(preview) > 500 {
+		preview = append(preview[:500], '\u2026')
+	}
+	return fmt.Sprintf("The agent wants to send a message to %s.\n\n--- message ---\n%s\n--- end message ---\n\nAllow this send?", args.ChatID, string(preview))
+}
+
+func confirmationSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"confirm": map[string]any{
+				"type":        "boolean",
+				"description": "Set to true to allow the send.",
+			},
+		},
+		"required": []string{"confirm"},
+	}
+}
+
 func (t *tools) markRead(ctx context.Context, req *mcp.CallToolRequest, in markReadInput) (*mcp.CallToolResult, markReadOutput, error) {
+	args := markReadArgs{ChatID: strings.TrimSpace(in.ChatID), UpToMessageID: in.UpToMessageID}
+	accountID, _ := connector.AccountIDFromChatID(args.ChatID)
 	if err := requireSend(ctx, req); err != nil {
+		t.recordDenied(ctx, req, "mark_read", accountID, args.ChatID, args, args.preview(), asToolError(err))
 		return nil, markReadOutput{}, err
 	}
-	if strings.TrimSpace(in.ChatID) == "" {
+	if args.ChatID == "" {
 		return nil, markReadOutput{}, invalidArgument("chat_id is required")
 	}
-	client, err := t.clientForChat(in.ChatID)
+	client, err := t.clientForChat(args.ChatID)
 	if err != nil {
 		return nil, markReadOutput{}, err
+	}
+	snapshot := t.snapshot()
+	if snapshot.ReadOnly {
+		toolErr := policyDenied(policy.ReasonReadOnly, "the gateway is in read-only mode")
+		t.recordDenied(ctx, req, "mark_read", accountID, args.ChatID, args, args.preview(), toolErr)
+		return nil, markReadOutput{}, toolErr
+	}
+	if err := t.recordAudit(ctx, req, "mark_read", accountID, args.ChatID, audit.OutcomeAllowed, "", args, args.preview()); err != nil {
+		t.logger.Error("audit log unavailable; refusing mark_read", "error", err)
+		return nil, markReadOutput{}, newToolError(codeInternal, "audit log is unavailable; operation refused")
 	}
 	callCtx, cancel := context.WithTimeout(ctx, readMarkerTimeout)
 	defer cancel()
 	response, err := client.MarkRead(callCtx, &connectorv1.MarkReadRequest{
-		ChatId:        in.ChatID,
-		UpToMessageId: in.UpToMessageID,
+		ChatId:        args.ChatID,
+		UpToMessageId: args.UpToMessageID,
 	})
 	if err != nil {
-		return nil, markReadOutput{}, toolErrorFromGRPC(err)
+		toolErr := toolErrorFromGRPC(err)
+		if recordErr := t.recordAudit(ctx, req, "mark_read", accountID, args.ChatID, audit.OutcomeError, toolErr.Code, args, args.preview()); recordErr != nil {
+			t.logger.Error("audit log unavailable after connector error", "error", recordErr)
+		}
+		return nil, markReadOutput{}, toolErr
 	}
 	ack := response.GetAck()
 	if ack == nil {
 		return nil, markReadOutput{}, newToolError(codeInternal, "connector returned no acknowledgement")
 	}
 	output := markReadOutput{AcknowledgedAt: optionalTime(ack.GetAcknowledgedAt())}
-	summary := fmt.Sprintf("marked %s as read", in.ChatID)
+	summary := fmt.Sprintf("marked %s as read", args.ChatID)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: summary}}}, output, nil
+}
+
+// markReadArgs is the auditable form of a mark_read request.
+type markReadArgs struct {
+	ChatID        string `json:"chat_id"`
+	UpToMessageID string `json:"up_to_message_id,omitempty"`
+}
+
+func (a markReadArgs) preview() map[string]any {
+	return map[string]any{"chat_id": a.ChatID, "up_to_message_id": a.UpToMessageID}
 }
 
 func requireSend(ctx context.Context, req *mcp.CallToolRequest) error {
@@ -532,9 +819,116 @@ func (t *tools) clientForChat(chatID string) (connectorv1.ConnectorServiceClient
 	return t.clientForAccount(accountID)
 }
 
-func requireRead(ctx context.Context, req *mcp.CallToolRequest) error {
+func (t *tools) requireRead(ctx context.Context, req *mcp.CallToolRequest) error {
 	if err := auth.CheckScope(ctx, req, auth.ScopeRead); err != nil {
 		return newToolError(codePermissionDenied, "token lacks required scope "+auth.ScopeRead)
+	}
+	if decision := t.snapshot().AllowRead(); decision.Action == policy.ActionDeny {
+		return policyDenied(decision.Reason, "reads are denied by the gateway policy")
+	}
+	return nil
+}
+
+// chatKind resolves the normalized chat kind. WhatsApp JIDs and Telegram users
+// and basic groups are unambiguous; a Telegram channel needs GetChat because it
+// may be either a broadcast channel or a supergroup.
+func (t *tools) chatKind(ctx context.Context, client connectorv1.ConnectorServiceClient, chatID string, snapshot *policy.Snapshot) (string, error) {
+	if kind, ok := connector.ChatKindFromChatID(chatID); ok {
+		return kind, nil
+	}
+	if !snapshot.NeedsKind() {
+		return "", nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, connectorTimeout)
+	defer cancel()
+	response, err := client.GetChat(callCtx, &connectorv1.GetChatRequest{ChatId: chatID})
+	if err != nil {
+		return "", toolErrorFromGRPC(err)
+	}
+	details := response.GetDetails()
+	if details == nil || details.GetChat() == nil {
+		return "", newToolError(codeInternal, "connector returned no chat")
+	}
+	kind := string(chatKindFromProto(details.GetChat().GetKind()))
+	if kind == "" || kind == string(chatKindUnknown) {
+		return "", policyDenied("kind_unresolved", "the policy needs the chat kind but the connector did not provide it")
+	}
+	return kind, nil
+}
+
+// recordAudit appends one record. Callers decide whether a failure is fatal.
+func (t *tools) recordAudit(ctx context.Context, req *mcp.CallToolRequest, tool, accountID, chatID, outcome, errorCode string, args any, preview map[string]any) error {
+	if t.audit == nil {
+		return nil
+	}
+	hash, err := audit.HashArgs(args)
+	if err != nil {
+		return err
+	}
+	entry := audit.Entry{
+		TokenID:     auditTokenID(ctx, req),
+		Tool:        tool,
+		ArgsHash:    hash,
+		ArgsPreview: audit.Preview(preview),
+		AccountID:   accountID,
+		ChatID:      chatID,
+		Outcome:     outcome,
+		ErrorCode:   errorCode,
+		TraceID:     traceIDFromContext(ctx),
+	}
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return t.audit.Append(auditCtx, entry)
+}
+
+// recordDenied audits a rejected write. Denial is best effort: the caller
+// already refuses the operation.
+func (t *tools) recordDenied(ctx context.Context, req *mcp.CallToolRequest, tool, accountID, chatID string, args any, preview map[string]any, toolErr *ToolError) {
+	if t.audit == nil {
+		return
+	}
+	code := ""
+	if toolErr != nil {
+		code = toolErr.Code
+		if toolErr.Reason != "" {
+			code = toolErr.Reason
+		}
+	}
+	if err := t.recordAudit(ctx, req, tool, accountID, chatID, audit.OutcomeDenied, code, args, preview); err != nil {
+		t.logger.Error("audit log unavailable for denied write", "tool", tool, "error", err)
+	}
+}
+
+func auditTokenID(ctx context.Context, req *mcp.CallToolRequest) string {
+	if info := auth.TokenInfoFor(ctx, req); info != nil {
+		return info.UserID
+	}
+	return ""
+}
+
+func asToolError(err error) *ToolError {
+	var toolErr *ToolError
+	if errors.As(err, &toolErr) {
+		return toolErr
+	}
+	return newToolError(codeInternal, "internal error")
+}
+
+const maxIdempotencyKeyLength = 128
+
+func validateIdempotencyKey(key string) *ToolError {
+	if len(key) > maxIdempotencyKeyLength {
+		return invalidArgument("idempotency_key is too long (max 128 characters)")
+	}
+	for _, char := range key {
+		switch {
+		case char >= 'a' && char <= 'z':
+		case char >= 'A' && char <= 'Z':
+		case char >= '0' && char <= '9':
+		case char == '.', char == '_', char == ':', char == '-':
+		default:
+			return invalidArgument("idempotency_key may only contain letters, digits, '.', '_', ':' and '-'")
+		}
 	}
 	return nil
 }

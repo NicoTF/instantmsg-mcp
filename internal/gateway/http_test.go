@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +142,91 @@ func TestMCPOverTLS(t *testing.T) {
 	output := decodeStructured[listAccountsOutput](t, result)
 	if len(output.Accounts) != 1 || output.Accounts[0].AccountID != "wa:demo" {
 		t.Fatalf("accounts = %+v", output.Accounts)
+	}
+}
+
+func newOAuthHarness(t *testing.T) *httptest.Server {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	server := New(Config{
+		Listen:          "127.0.0.1:0",
+		PublicURL:       "http://127.0.0.1:8080",
+		ShutdownTimeout: time.Second,
+		OAuth: &OAuthMetadata{
+			Resource:             "http://127.0.0.1:8080",
+			AuthorizationServers: []string{"https://auth.example.com"},
+			Scopes:               auth.KnownScopes,
+			ClockSkew:            30 * time.Second,
+		},
+	}, logger, Dependencies{
+		Pinger: fakePinger{},
+		Tokens: readVerifier(),
+	})
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+	return httpServer
+}
+
+func TestProtectedResourceMetadata(t *testing.T) {
+	server := newOAuthHarness(t)
+	for _, path := range []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/mcp",
+	} {
+		response, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d: %s", path, response.StatusCode, body)
+		}
+		if response.Header.Get("Access-Control-Allow-Origin") != "*" {
+			t.Errorf("GET %s missing CORS header", path)
+		}
+		var metadata struct {
+			Resource             string   `json:"resource"`
+			AuthorizationServers []string `json:"authorization_servers"`
+			Scopes               []string `json:"scopes_supported"`
+		}
+		if err := json.Unmarshal(body, &metadata); err != nil {
+			t.Fatalf("decode metadata: %v", err)
+		}
+		if metadata.Resource != "http://127.0.0.1:8080" {
+			t.Errorf("resource = %q", metadata.Resource)
+		}
+		if len(metadata.AuthorizationServers) != 1 || metadata.AuthorizationServers[0] != "https://auth.example.com" {
+			t.Errorf("authorization servers = %v", metadata.AuthorizationServers)
+		}
+		if len(metadata.Scopes) != len(auth.KnownScopes) {
+			t.Errorf("scopes = %v", metadata.Scopes)
+		}
+	}
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodOptions, server.URL+"/.well-known/oauth-protected-resource", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("OPTIONS: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("OPTIONS status = %d, want 204", response.StatusCode)
+	}
+}
+
+func TestOAuthChallengeAdvertisesMetadata(t *testing.T) {
+	server := newOAuthHarness(t)
+	response := postDiscover(t, server.URL, "")
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", response.StatusCode)
+	}
+	challenge := response.Header.Get("WWW-Authenticate")
+	if !strings.Contains(challenge, "resource_metadata=") ||
+		!strings.Contains(challenge, "/.well-known/oauth-protected-resource") {
+		t.Fatalf("WWW-Authenticate = %q", challenge)
 	}
 }

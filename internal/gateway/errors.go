@@ -11,6 +11,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 )
 
 // Tool error codes returned in structuredContent.error.code.
@@ -18,6 +20,7 @@ const (
 	codeInvalidArgument  = "invalid_argument"
 	codeNotFound         = "not_found"
 	codePermissionDenied = "permission_denied"
+	codePolicyDenied     = "policy_denied"
 	codeCapability       = "capability_unsupported"
 	codeUnavailable      = "unavailable"
 	codeRateLimited      = "rate_limited"
@@ -25,11 +28,12 @@ const (
 	codeInternal         = "internal"
 )
 
-// ToolError is the structured error returned by every M1 tool. It implements
+// ToolError is the structured error returned by every tool. It implements
 // error so handlers can return it directly.
 type ToolError struct {
 	Code              string   `json:"code" jsonschema:"stable machine-readable error code"`
 	Message           string   `json:"message" jsonschema:"safe human-readable error message"`
+	Reason            string   `json:"reason,omitempty" jsonschema:"stable policy or limit reason, when applicable"`
 	Retryable         bool     `json:"retryable,omitempty"`
 	RetryAfterSeconds *float64 `json:"retry_after_seconds,omitempty"`
 }
@@ -48,6 +52,35 @@ func newToolError(code, message string) *ToolError {
 
 func invalidArgument(message string) *ToolError {
 	return newToolError(codeInvalidArgument, message)
+}
+
+func invalidArgumentReason(reason, message string) *ToolError {
+	return &ToolError{Code: codeInvalidArgument, Message: message, Reason: reason}
+}
+
+// policyDenied is returned when a policy rule, the kill switch or a volume
+// guardrail blocks a write.
+func policyDenied(reason, message string) *ToolError {
+	return &ToolError{Code: codePolicyDenied, Message: message, Reason: reason}
+}
+
+// limitToolError maps a policy limiter failure to a structured tool error.
+func limitToolError(err error) *ToolError {
+	var limitErr *policy.LimitError
+	if !errors.As(err, &limitErr) {
+		return newToolError(codeInternal, "send limiter is unavailable")
+	}
+	if limitErr.Reason == policy.ReasonNewRecipient {
+		return policyDenied(limitErr.Reason, "sending to a new recipient is not allowed by policy")
+	}
+	seconds := limitErr.RetryAfter.Seconds()
+	return &ToolError{
+		Code:              codeRateLimited,
+		Message:           "send rate limit exceeded",
+		Reason:            limitErr.Reason,
+		Retryable:         true,
+		RetryAfterSeconds: &seconds,
+	}
 }
 
 // toolErrorFromGRPC maps connector errors to safe tool errors. Connector

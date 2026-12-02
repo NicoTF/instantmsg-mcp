@@ -10,13 +10,19 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
+	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
+	"github.com/NicoTF/instantmsg-mcp/internal/audit"
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
+	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 )
 
 // Pinger is the minimal database dependency of the gateway health checks.
@@ -32,6 +38,27 @@ type Config struct {
 	PublicURL string
 	// ShutdownTimeout bounds graceful shutdown.
 	ShutdownTimeout time.Duration
+	// OAuth, when non-nil, enables OAuth 2.0 Protected Resource Metadata and
+	// advertises it in authentication challenges.
+	OAuth *OAuthMetadata
+}
+
+// OAuthMetadata describes the protected resource published under
+// /.well-known/oauth-protected-resource (RFC 9728).
+type OAuthMetadata struct {
+	// Resource is the RFC 8707 resource indicator clients must request.
+	Resource string
+	// AuthorizationServers lists the accepted authorization server issuers.
+	AuthorizationServers []string
+	// Scopes are the scopes this gateway understands.
+	Scopes []string
+	// ClockSkew is applied to token expiration checks.
+	ClockSkew time.Duration
+}
+
+// PolicySource provides the current policy snapshot.
+type PolicySource interface {
+	Current() *policy.Snapshot
 }
 
 // Dependencies are the gateway's external collaborators.
@@ -45,6 +72,20 @@ type Dependencies struct {
 	// Tokens authenticates bearer tokens. When nil, the MCP endpoint fails
 	// closed with 503.
 	Tokens auth.Verifier
+	// Policy is the reloadable send policy. When nil, the default policy
+	// applies: reads allowed, sends denied.
+	Policy PolicySource
+	// Limits enforces volume guardrails. When nil, no limits are applied.
+	Limits policy.Limiter
+	// Audit records every write attempt. When nil, auditing is disabled (tests
+	// only); production always configures it.
+	Audit audit.Recorder
+	// Confirmations signs MRTR confirmation state. When nil, policies that
+	// require confirmation fail closed.
+	Confirmations *Confirmation
+	// Now is the clock used by policy evaluation and audit. Defaults to
+	// time.Now.
+	Now func() time.Time
 }
 
 // Server is the msgmcp HTTP gateway.
@@ -83,10 +124,25 @@ func New(cfg Config, logger *slog.Logger, deps Dependencies) *Server {
 	mux.HandleFunc("GET /healthz", server.handleHealthz)
 	mux.HandleFunc("GET /readyz", server.handleReadyz)
 
+	if cfg.OAuth != nil {
+		metadata := &oauthex.ProtectedResourceMetadata{
+			Resource:               cfg.OAuth.Resource,
+			AuthorizationServers:   append([]string(nil), cfg.OAuth.AuthorizationServers...),
+			ScopesSupported:        append([]string(nil), cfg.OAuth.Scopes...),
+			BearerMethodsSupported: []string{"header"},
+			ResourceName:           "msgmcp",
+		}
+		metadataHandler := mcpauth.ProtectedResourceMetadataHandler(metadata)
+		_, paths := protectedResourcePaths(cfg.PublicURL)
+		for _, path := range paths {
+			mux.Handle(path, metadataHandler)
+		}
+	}
+
 	if deps.Tokens == nil {
 		mux.HandleFunc("/mcp", handleMCPNotConfigured)
 	} else {
-		mcpServer := newMCPServer(logger, newTools(deps.Connectors, logger))
+		mcpServer := newMCPServer(logger, newTools(deps.Connectors, logger, deps))
 		mcpHandler := mcp.NewStreamableHTTPHandler(
 			func(*http.Request) *mcp.Server { return mcpServer },
 			&mcp.StreamableHTTPOptions{
@@ -96,18 +152,60 @@ func New(cfg Config, logger *slog.Logger, deps Dependencies) *Server {
 				PropagateRequestCancellation: true,
 			},
 		)
-		mux.Handle("/mcp", auth.HTTPMiddleware(deps.Tokens)(mcpHandler))
+		options := auth.MiddlewareOptions{}
+		if cfg.OAuth != nil {
+			primary, _ := protectedResourcePaths(cfg.PublicURL)
+			options.ResourceMetadataURL = resourceMetadataURL(cfg.PublicURL, primary)
+			options.ClockSkew = cfg.OAuth.ClockSkew
+		}
+		mux.Handle("/mcp", auth.HTTPMiddleware(deps.Tokens, options)(mcpHandler))
 	}
 
 	server.httpServer = &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           requestLogger(logger, mux),
+		Handler:           withTraceContext(requestLogger(logger, mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 	return server
+}
+
+// protectedResourcePaths returns the canonical metadata path and the paths the
+// gateway serves it on. RFC 9728 inserts the resource path after the well-known
+// prefix; serving both the base URL and the /mcp endpoint variant covers common
+// client discovery strategies.
+func protectedResourcePaths(publicURL string) (string, []string) {
+	const base = "/.well-known/oauth-protected-resource"
+	parsed, err := url.Parse(publicURL)
+	if err != nil {
+		return base, []string{base}
+	}
+	path := strings.TrimSuffix(parsed.Path, "/")
+	primary := base + path
+	paths := []string{primary}
+	endpoint := primary + "/mcp"
+	if path == "" {
+		endpoint = base + "/mcp"
+	}
+	if endpoint != primary {
+		paths = append(paths, endpoint)
+	}
+	return primary, paths
+}
+
+// resourceMetadataURL builds the absolute URL advertised in authentication
+// challenges.
+func resourceMetadataURL(publicURL, path string) string {
+	parsed, err := url.Parse(publicURL)
+	if err != nil {
+		return strings.TrimSuffix(publicURL, "/") + path
+	}
+	parsed.Path = path
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
 }
 
 // Handler returns the HTTP handler. It is mainly useful in tests.

@@ -14,9 +14,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
+	"github.com/NicoTF/instantmsg-mcp/internal/audit"
 	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector"
 	"github.com/NicoTF/instantmsg-mcp/internal/connector/fake"
+	"github.com/NicoTF/instantmsg-mcp/internal/policy"
 	"github.com/NicoTF/instantmsg-mcp/pkg/connectorsdk"
 )
 
@@ -59,10 +61,49 @@ func newTLSHarness(t *testing.T, connectorServer connectorv1.ConnectorServiceSer
 	return newGatewayHTTP(t, connectorServer, verifier, true)
 }
 
+// harnessOptions overrides the default gateway test dependencies.
+type harnessOptions struct {
+	verifier      auth.Verifier
+	policy        PolicySource
+	limits        policy.Limiter
+	audit         audit.Recorder
+	confirmations *Confirmation
+	now           func() time.Time
+	oauth         *OAuthMetadata
+	useTLS        bool
+	accountID     string
+}
+
+// allowSendPolicy is the permissive policy used by the pre-M5 gateway tests. It
+// is intentionally explicit: production defaults deny sends.
+func allowSendPolicy() *policy.Snapshot {
+	snapshot, err := policy.Parse([]byte("defaults:\n  read: allow\n  send: allow\n"))
+	if err != nil {
+		panic(err)
+	}
+	return snapshot
+}
+
 func newGatewayHTTP(t *testing.T, connectorServer connectorv1.ConnectorServiceServer, verifier auth.Verifier, useTLS bool) *httptest.Server {
+	t.Helper()
+	return newGatewayWithOptions(t, connectorServer, harnessOptions{verifier: verifier, useTLS: useTLS})
+}
+
+func newGatewayWithOptions(t *testing.T, connectorServer connectorv1.ConnectorServiceServer, opts harnessOptions) *httptest.Server {
 	t.Helper()
 	if connectorServer == nil {
 		connectorServer = fake.New()
+	}
+	if opts.verifier == nil {
+		opts.verifier = readVerifier()
+	}
+	if opts.policy == nil {
+		opts.policy = policy.NewStatic(allowSendPolicy())
+	}
+
+	accountID := opts.accountID
+	if accountID == "" {
+		accountID = fake.AccountID
 	}
 	connection, stop, err := connectorsdk.DialInProcess(context.Background(), connectorServer)
 	if err != nil {
@@ -71,7 +112,7 @@ func newGatewayHTTP(t *testing.T, connectorServer connectorv1.ConnectorServiceSe
 	t.Cleanup(stop)
 
 	registry, err := connector.NewRegistry(connector.Entry{
-		AccountID: fake.AccountID,
+		AccountID: accountID,
 		Client:    connectorsdk.NewClient(connection),
 	})
 	if err != nil {
@@ -83,13 +124,19 @@ func newGatewayHTTP(t *testing.T, connectorServer connectorv1.ConnectorServiceSe
 		Listen:          "127.0.0.1:0",
 		PublicURL:       "http://127.0.0.1:8080",
 		ShutdownTimeout: time.Second,
+		OAuth:           opts.oauth,
 	}, logger, Dependencies{
-		Pinger:     fakePinger{},
-		Connectors: registry,
-		Tokens:     verifier,
+		Pinger:        fakePinger{},
+		Connectors:    registry,
+		Tokens:        opts.verifier,
+		Policy:        opts.policy,
+		Limits:        opts.limits,
+		Audit:         opts.audit,
+		Confirmations: opts.confirmations,
+		Now:           opts.now,
 	})
 	var httpServer *httptest.Server
-	if useTLS {
+	if opts.useTLS {
 		httpServer = httptest.NewTLSServer(server.Handler())
 	} else {
 		httpServer = httptest.NewServer(server.Handler())

@@ -26,6 +26,7 @@ func requestLogger(logger *slog.Logger, next http.Handler) http.Handler {
 			slog.Int("status", recorder.status),
 			slog.Int64("duration_ms", time.Since(start).Milliseconds()),
 			slog.String("remote_addr", r.RemoteAddr),
+			slog.String("trace_id", traceIDFromContext(r.Context())),
 		)
 	})
 }
