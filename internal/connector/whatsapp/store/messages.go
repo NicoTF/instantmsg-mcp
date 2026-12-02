@@ -375,6 +375,23 @@ func (s *Store) LookupMessage(ctx context.Context, chatID, nativeID string) (str
 	return *senderID, ts, true, nil
 }
 
+// MessagePayload returns the stored platform payload of one message. It is
+// used by the media download path.
+func (s *Store) MessagePayload(ctx context.Context, chatID, nativeID string) ([]byte, bool, error) {
+	var payload []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT payload FROM whatsapp_messages
+		WHERE account_id = $1 AND chat_id = $2 AND native_id = $3 AND NOT deleted`,
+		s.accountID, chatID, nativeID).Scan(&payload)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("message payload: %w", err)
+	}
+	return payload, true, nil
+}
+
 // MarkReadCandidates returns the latest unread incoming messages grouped by
 // sender, newest first. WhatsApp receipts only cover messages from one sender
 // per call.

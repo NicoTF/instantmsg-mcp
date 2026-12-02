@@ -11,6 +11,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -49,6 +50,11 @@ type fakePlatform struct {
 	sent        []*waE2E.Message
 	readCalls   []readCall
 	groupInfo   *types.GroupInfo
+	contacts    map[types.JID]types.ContactInfo
+	upload      whatsmeow.UploadResponse
+	uploadErr   error
+	download    []byte
+	downloadErr error
 }
 
 func (f *fakePlatform) SendMessage(_ context.Context, _ types.JID, message *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
@@ -73,6 +79,18 @@ func (f *fakePlatform) GetGroupInfo(context.Context, types.JID) (*types.GroupInf
 
 func (f *fakePlatform) ContactInfo(_ context.Context, jid types.JID) (types.ContactInfo, error) {
 	return types.ContactInfo{Found: true, FullName: jid.User}, nil
+}
+
+func (f *fakePlatform) AllContacts(context.Context) (map[types.JID]types.ContactInfo, error) {
+	return f.contacts, nil
+}
+
+func (f *fakePlatform) DownloadAny(context.Context, *waE2E.Message) ([]byte, error) {
+	return f.download, f.downloadErr
+}
+
+func (f *fakePlatform) Upload(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	return f.upload, f.uploadErr
 }
 
 func (f *fakePlatform) OwnJID() types.JID                 { return f.ownJID }
@@ -556,3 +574,103 @@ func (s *fakeEventStream) Send(response *connectorv1.StreamEventsResponse) error
 }
 
 func (s *fakeEventStream) Context() context.Context { return s.ctx }
+
+func TestServiceSendMediaAndDownload(t *testing.T) {
+	st, fake, service := setupService(t)
+	ctx := context.Background()
+	chatID := seedChat(t, st, serviceAlice, connectorv1.ChatKind_CHAT_KIND_DIRECT, "Alice", 0)
+	fake.upload = whatsmeow.UploadResponse{
+		URL:           "https://media.example/one",
+		DirectPath:    "/direct/one",
+		MediaKey:      []byte("media-key"),
+		FileEncSHA256: []byte("enc-sha"),
+		FileSHA256:    []byte("sha"),
+		FileLength:    4,
+	}
+	response, err := service.Send(ctx, &connectorv1.SendRequest{
+		AccountId:      serviceAccount,
+		ChatId:         chatID,
+		IdempotencyKey: "media-1",
+		Content: &connectorv1.SendRequest_Media{Media: &connectorv1.MediaContent{
+			Kind:     connectorv1.MessageKind_MESSAGE_KIND_IMAGE,
+			Data:     []byte("image"),
+			MimeType: "image/jpeg",
+			Caption:  "caption",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Send media: %v", err)
+	}
+	if len(fake.sent) != 1 || fake.sent[0].GetImageMessage() == nil || fake.sent[0].GetImageMessage().GetCaption() != "caption" {
+		t.Fatalf("sent media = %+v", fake.sent)
+	}
+	messageID := response.GetResult().GetMessageId()
+
+	// A retry with the same key must not upload or send again.
+	if _, err := service.Send(ctx, &connectorv1.SendRequest{
+		AccountId:      serviceAccount,
+		ChatId:         chatID,
+		IdempotencyKey: "media-1",
+		Content: &connectorv1.SendRequest_Media{Media: &connectorv1.MediaContent{
+			Kind: connectorv1.MessageKind_MESSAGE_KIND_IMAGE, Data: []byte("image"), MimeType: "image/jpeg",
+		}},
+	}); err != nil {
+		t.Fatalf("idempotent Send: %v", err)
+	}
+	if len(fake.sent) != 1 {
+		t.Fatalf("media was sent twice: %d", len(fake.sent))
+	}
+
+	fake.download = []byte("downloaded media")
+	stream := &fakeDownloadStream{ctx: ctx}
+	if err := service.DownloadMedia(&connectorv1.DownloadMediaRequest{MediaRef: &connectorv1.MediaRef{
+		MediaId:   messageID + "#media",
+		ChatId:    chatID,
+		MessageId: messageID,
+		MimeType:  "image/jpeg",
+	}}, stream); err != nil {
+		t.Fatalf("DownloadMedia: %v", err)
+	}
+	if len(stream.chunks) == 0 || string(stream.chunks[0].GetData()) != "downloaded media" {
+		t.Fatalf("download chunks = %+v", stream.chunks)
+	}
+	if stream.chunks[0].GetMimeType() != "image/jpeg" {
+		t.Fatalf("download metadata = %+v", stream.chunks[0])
+	}
+}
+
+func TestServiceListContacts(t *testing.T) {
+	_, fake, service := setupService(t)
+	alice, _ := types.ParseJID("393331234567@s.whatsapp.net")
+	bob, _ := types.ParseJID("393339876543@s.whatsapp.net")
+	fake.contacts = map[types.JID]types.ContactInfo{
+		alice: {Found: true, FullName: "Alice Rossi"},
+		bob:   {Found: true, PushName: "Bob"},
+	}
+	response, err := service.ListContacts(context.Background(), &connectorv1.ListContactsRequest{AccountId: serviceAccount, PageSize: 1})
+	if err != nil {
+		t.Fatalf("ListContacts: %v", err)
+	}
+	if len(response.GetContacts()) != 1 || response.GetNextPageToken() == "" {
+		t.Fatalf("first page = %+v", response)
+	}
+	second, err := service.ListContacts(context.Background(), &connectorv1.ListContactsRequest{
+		AccountId: serviceAccount, PageSize: 1, PageToken: response.GetNextPageToken(),
+	})
+	if err != nil || len(second.GetContacts()) != 1 {
+		t.Fatalf("second page = %+v, %v", second, err)
+	}
+}
+
+type fakeDownloadStream struct {
+	grpc.ServerStream
+	ctx    context.Context
+	chunks []*connectorv1.DownloadMediaResponse
+}
+
+func (s *fakeDownloadStream) Context() context.Context { return s.ctx }
+
+func (s *fakeDownloadStream) Send(response *connectorv1.DownloadMediaResponse) error {
+	s.chunks = append(s.chunks, response)
+	return nil
+}

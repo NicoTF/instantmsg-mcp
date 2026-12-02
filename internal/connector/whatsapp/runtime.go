@@ -347,6 +347,48 @@ func (r *Runtime) ContactInfo(ctx context.Context, jid types.JID) (types.Contact
 	return r.contacts.GetContact(ctx, jid)
 }
 
+// DownloadAny downloads and decrypts the media of a stored message.
+func (r *Runtime) DownloadAny(ctx context.Context, message *waE2E.Message) ([]byte, error) {
+	if r.client == nil {
+		return nil, errors.New("whatsapp client is not initialized")
+	}
+	return r.client.DownloadAny(ctx, message)
+}
+
+// Upload encrypts and uploads media to the WhatsApp servers.
+func (r *Runtime) Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	if r.client == nil {
+		return whatsmeow.UploadResponse{}, errors.New("whatsapp client is not initialized")
+	}
+	return r.client.Upload(ctx, data, mediaType)
+}
+
+// AllContacts returns the device contact book, canonicalizing LIDs to phone
+// JIDs where the LID map is available.
+func (r *Runtime) AllContacts(ctx context.Context) (map[types.JID]types.ContactInfo, error) {
+	if r.client == nil || r.client.Store == nil || r.client.Store.Contacts == nil {
+		return nil, nil
+	}
+	contacts, err := r.client.Store.Contacts.GetAllContacts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if r.container != nil && r.container.LIDMap != nil {
+		for lid, info := range contacts {
+			if !IsLID(lid) {
+				continue
+			}
+			phone, err := r.container.LIDMap.GetPNForLID(ctx, lid)
+			if err != nil || phone.IsEmpty() {
+				continue
+			}
+			contacts[phone] = info
+			delete(contacts, lid)
+		}
+	}
+	return contacts, nil
+}
+
 // Store returns the connector store.
 func (r *Runtime) Store() *wastore.Store { return r.store }
 
@@ -390,7 +432,7 @@ func AccountCapabilities() map[string]any {
 		"reactions":      false,
 		"read_receipts":  true,
 		"typing":         false,
-		"max_upload_mb":  0,
+		"max_upload_mb":  100,
 		"formatting":     []string{"markdown", "whatsapp"},
 	}
 }
@@ -400,6 +442,7 @@ func Capabilities() *connectorv1.Capabilities {
 	return &connectorv1.Capabilities{
 		HistoryFetch: true,
 		ReadReceipts: true,
+		MaxUploadMb:  100,
 		Formatting: []connectorv1.Formatting{
 			connectorv1.Formatting_FORMATTING_MARKDOWN,
 			connectorv1.Formatting_FORMATTING_WHATSAPP,

@@ -36,6 +36,9 @@ type platform interface {
 	MarkRead(ctx context.Context, ids []types.MessageID, timestamp time.Time, chat, sender types.JID) error
 	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
 	ContactInfo(ctx context.Context, jid types.JID) (types.ContactInfo, error)
+	AllContacts(ctx context.Context) (map[types.JID]types.ContactInfo, error)
+	DownloadAny(ctx context.Context, message *waE2E.Message) ([]byte, error)
+	Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 	OwnJID() types.JID
 	CanSend() bool
 	Status() connectorv1.AccountStatus
@@ -174,8 +177,8 @@ func (s *Service) Send(ctx context.Context, req *connectorv1.SendRequest) (*conn
 	if err := s.requireSendable(); err != nil {
 		return nil, err
 	}
-	if req.GetText() == nil {
-		return nil, capabilityUnsupported("only text messages are supported")
+	if req.GetText() == nil && req.GetMedia() == nil {
+		return nil, capabilityUnsupported("text or media content is required")
 	}
 	key := strings.TrimSpace(req.GetIdempotencyKey())
 	if key == "" {
@@ -207,6 +210,13 @@ func (s *Service) Send(ctx context.Context, req *connectorv1.SendRequest) (*conn
 		return nil, permissionDenied("WhatsApp newsletter channels are read-only in v1")
 	}
 
+	reply, err := s.replyInfo(ctx, chatRef, chat.GetKind(), req.GetReplyToId())
+	if err != nil {
+		return nil, err
+	}
+	if req.GetMedia() != nil {
+		return s.sendMediaMessage(ctx, req, chatRef, chat, reply)
+	}
 	body, err := normalizeOutgoingText(req.GetText().GetBody(), req.GetText().GetFormatting())
 	if err != nil {
 		return nil, err
@@ -215,11 +225,6 @@ func (s *Service) Send(ctx context.Context, req *connectorv1.SendRequest) (*conn
 	if err != nil {
 		return nil, err
 	}
-	reply, err := s.replyInfo(ctx, chatRef, chat.GetKind(), req.GetReplyToId())
-	if err != nil {
-		return nil, err
-	}
-
 	message := buildTextMessage(body, mentions, reply)
 	sent, err := s.runtime.SendMessage(ctx, chatRef.JID, message)
 	if err != nil {
@@ -356,11 +361,6 @@ func (s *Service) AckEvents(ctx context.Context, req *connectorv1.AckEventsReque
 	return &connectorv1.AckEventsResponse{Ack: &connectorv1.Ack{
 		AcknowledgedAt: timestamppb.New(s.now().UTC()),
 	}}, nil
-}
-
-// DownloadMedia implements ConnectorService. Media arrives in M4.
-func (s *Service) DownloadMedia(*connectorv1.DownloadMediaRequest, connectorv1.ConnectorService_DownloadMediaServer) error {
-	return capabilityUnsupported("media download arrives in M4")
 }
 
 func (s *Service) checkAccount(accountID string) error {
