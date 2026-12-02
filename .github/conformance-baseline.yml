@@ -1,4 +1,4 @@
-# Known M2 conformance limitations.
+# Known conformance limitations.
 #
 # server-stateless runs the full SEP-2575 scenario, which expects the SDK's
 # "everything server" diagnostic tools (test_missing_capability,
