@@ -77,6 +77,28 @@ type Gateway struct {
 	// ConfirmationTTL bounds how long a signed confirmation can be replayed.
 	ConfirmationTTL string `koanf:"confirmation_ttl"`
 
+	// MediaCacheDir is the writable directory holding the LRU media cache.
+	// The directory is created at gateway startup.
+	MediaCacheDir string `koanf:"media_cache_dir"`
+	// MediaCacheMaxMB bounds the cache size on disk.
+	MediaCacheMaxMB int64 `koanf:"media_cache_max_mb"`
+	// MediaInlineMaxKB is the largest image returned inline by get_media.
+	MediaInlineMaxKB int64 `koanf:"media_inline_max_kb"`
+	// MediaUploadMaxMB caps send_media payloads at the gateway.
+	MediaUploadMaxMB int64 `koanf:"media_upload_max_mb"`
+	// MediaDownloadMaxMB caps media fetched from a connector.
+	MediaDownloadMaxMB int64 `koanf:"media_download_max_mb"`
+	// MediaResourceMaxMB caps a media resource read.
+	MediaResourceMaxMB int64 `koanf:"media_resource_max_mb"`
+	// MaxRequestMB is the MCP HTTP request body limit. It must be large enough
+	// to carry a base64 media upload.
+	MaxRequestMB int64 `koanf:"max_request_mb"`
+	// IngestEnabled runs the gateway event ingester and contact sync.
+	IngestEnabled bool `koanf:"ingest_enabled"`
+	// ContactSyncInterval controls how often account contacts are resynced.
+	// Zero disables contact sync.
+	ContactSyncInterval string `koanf:"contact_sync_interval"`
+
 	// Shutdown is the parsed ShutdownTimeout. It is derived during validation
 	// and cannot be set directly.
 	Shutdown time.Duration `koanf:"-"`
@@ -84,6 +106,14 @@ type Gateway struct {
 	// validation and cannot be set directly.
 	ConfirmationKeyBytes []byte        `koanf:"-"`
 	ConfirmationDuration time.Duration `koanf:"-"`
+	// Media and request limits are derived during validation.
+	MediaCacheBytes     int64         `koanf:"-"`
+	MediaInlineBytes    int64         `koanf:"-"`
+	MediaUploadBytes    int64         `koanf:"-"`
+	MediaDownloadBytes  int64         `koanf:"-"`
+	MediaResourceBytes  int64         `koanf:"-"`
+	MaxRequestBodyBytes int64         `koanf:"-"`
+	ContactSyncDuration time.Duration `koanf:"-"`
 }
 
 // OAuth configures the OAuth 2.1 resource server. When Issuer is empty OAuth is
@@ -175,6 +205,15 @@ var defaults = map[string]any{
 	"gateway.fake_connector":         false,
 	"gateway.policy_file":            "",
 	"gateway.confirmation_ttl":       "5m",
+	"gateway.media_cache_dir":        "./data/media",
+	"gateway.media_cache_max_mb":     512,
+	"gateway.media_inline_max_kb":    1024,
+	"gateway.media_upload_max_mb":    25,
+	"gateway.media_download_max_mb":  25,
+	"gateway.media_resource_max_mb":  25,
+	"gateway.max_request_mb":         40,
+	"gateway.ingest_enabled":         true,
+	"gateway.contact_sync_interval":  "15m",
 	"oauth.issuer":                   "",
 	"oauth.audience":                 "",
 	"oauth.jwks_url":                 "",
@@ -209,6 +248,15 @@ var envKeys = map[string]string{ //nolint:gosec // environment variable names, n
 	"MSGMCP_GATEWAY_CONFIRMATION_KEY":      "gateway.confirmation_key",
 	"MSGMCP_GATEWAY_CONFIRMATION_KEY_FILE": "gateway.confirmation_key_file",
 	"MSGMCP_GATEWAY_CONFIRMATION_TTL":      "gateway.confirmation_ttl",
+	"MSGMCP_GATEWAY_MEDIA_CACHE_DIR":       "gateway.media_cache_dir",
+	"MSGMCP_GATEWAY_MEDIA_CACHE_MAX_MB":    "gateway.media_cache_max_mb",
+	"MSGMCP_GATEWAY_MEDIA_INLINE_MAX_KB":   "gateway.media_inline_max_kb",
+	"MSGMCP_GATEWAY_MEDIA_UPLOAD_MAX_MB":   "gateway.media_upload_max_mb",
+	"MSGMCP_GATEWAY_MEDIA_DOWNLOAD_MAX_MB": "gateway.media_download_max_mb",
+	"MSGMCP_GATEWAY_MEDIA_RESOURCE_MAX_MB": "gateway.media_resource_max_mb",
+	"MSGMCP_GATEWAY_MAX_REQUEST_MB":        "gateway.max_request_mb",
+	"MSGMCP_GATEWAY_INGEST_ENABLED":        "gateway.ingest_enabled",
+	"MSGMCP_GATEWAY_CONTACT_SYNC_INTERVAL": "gateway.contact_sync_interval",
 
 	"MSGMCP_OAUTH_ISSUER":              "oauth.issuer",
 	"MSGMCP_OAUTH_AUDIENCE":            "oauth.audience",
@@ -367,6 +415,9 @@ func (c *Config) validate() error {
 	if err := c.validateSecurity(); err != nil {
 		return err
 	}
+	if err := c.validateMediaAndIngest(); err != nil {
+		return err
+	}
 	if err := c.validateOAuth(); err != nil {
 		return err
 	}
@@ -422,6 +473,56 @@ func (c *Config) validateSecurity() error {
 		return errors.New("gateway.confirmation_ttl: must be between 30s and 15m")
 	}
 	c.Gateway.ConfirmationDuration = ttl
+	return nil
+}
+
+// validateMediaAndIngest validates the M4 media cache, request limits and
+// ingester settings.
+func (c *Config) validateMediaAndIngest() error {
+	g := &c.Gateway
+	g.MediaCacheDir = strings.TrimSpace(g.MediaCacheDir)
+	if g.MediaCacheDir == "" {
+		return errors.New("gateway.media_cache_dir: must not be empty")
+	}
+	if g.MediaCacheMaxMB < 16 || g.MediaCacheMaxMB > 102400 {
+		return fmt.Errorf("gateway.media_cache_max_mb: must be between 16 and 102400, got %d", g.MediaCacheMaxMB)
+	}
+	if g.MediaInlineMaxKB < 1 || g.MediaInlineMaxKB > 8192 {
+		return fmt.Errorf("gateway.media_inline_max_kb: must be between 1 and 8192, got %d", g.MediaInlineMaxKB)
+	}
+	for name, value := range map[string]int64{
+		"gateway.media_upload_max_mb":   g.MediaUploadMaxMB,
+		"gateway.media_download_max_mb": g.MediaDownloadMaxMB,
+		"gateway.media_resource_max_mb": g.MediaResourceMaxMB,
+	} {
+		if value < 1 || value > 48 {
+			return fmt.Errorf("%s: must be between 1 and 48, got %d", name, value)
+		}
+	}
+	// A base64 payload is 4/3 of its binary size; leave room for the JSON
+	// envelope and the other tool arguments.
+	minimumRequestMB := g.MediaUploadMaxMB*4/3 + 2
+	if g.MaxRequestMB < minimumRequestMB || g.MaxRequestMB > 256 {
+		return fmt.Errorf("gateway.max_request_mb: must be between %d and 256, got %d", minimumRequestMB, g.MaxRequestMB)
+	}
+	if g.ContactSyncInterval == "" {
+		g.ContactSyncInterval = "0"
+	}
+	interval, err := time.ParseDuration(g.ContactSyncInterval)
+	if err != nil {
+		return fmt.Errorf("gateway.contact_sync_interval: %w", err)
+	}
+	if interval != 0 && (interval < time.Minute || interval > 24*time.Hour) {
+		return errors.New("gateway.contact_sync_interval: must be 0 or between 1m and 24h")
+	}
+
+	g.MediaCacheBytes = g.MediaCacheMaxMB << 20
+	g.MediaInlineBytes = g.MediaInlineMaxKB << 10
+	g.MediaUploadBytes = g.MediaUploadMaxMB << 20
+	g.MediaDownloadBytes = g.MediaDownloadMaxMB << 20
+	g.MediaResourceBytes = g.MediaResourceMaxMB << 20
+	g.MaxRequestBodyBytes = g.MaxRequestMB << 20
+	g.ContactSyncDuration = interval
 	return nil
 }
 
