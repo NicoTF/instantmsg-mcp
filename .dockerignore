@@ -6,6 +6,8 @@ bin
 dist
 .env
 .env.*
+secrets
+policy
 .DS_Store
 *.md
 coverage.out

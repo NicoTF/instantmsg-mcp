@@ -65,8 +65,24 @@ services:
       MSGMCP_GATEWAY_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://127.0.0.1:8080}
       MSGMCP_GATEWAY_FAKE_CONNECTOR: ${MSGMCP_FAKE_CONNECTOR:-false}
       MSGMCP_GATEWAY_CONNECTORS: ${MSGMCP_GATEWAY_CONNECTORS:-}
+      # Sends are denied until this reloadable policy allows them (M5).
+      MSGMCP_GATEWAY_POLICY_FILE: /etc/msgmcp/policy.yaml
+      # Required only when the policy contains a "send: confirm" rule.
+      MSGMCP_GATEWAY_CONFIRMATION_KEY: ${MSGMCP_CONFIRMATION_KEY:-}
+      MSGMCP_GATEWAY_CONFIRMATION_TTL: ${MSGMCP_CONFIRMATION_TTL:-5m}
+      # OAuth 2.1 resource server. Empty issuer keeps static tokens only.
+      MSGMCP_OAUTH_ISSUER: ${MSGMCP_OAUTH_ISSUER:-}
+      MSGMCP_OAUTH_AUDIENCE: ${MSGMCP_OAUTH_AUDIENCE:-}
+      MSGMCP_OAUTH_JWKS_URL: ${MSGMCP_OAUTH_JWKS_URL:-}
+      MSGMCP_OAUTH_ALGORITHMS: ${MSGMCP_OAUTH_ALGORITHMS:-RS256,PS256,ES256,EdDSA}
+      MSGMCP_OAUTH_CLOCK_SKEW: ${MSGMCP_OAUTH_CLOCK_SKEW:-30s}
+      MSGMCP_OAUTH_ALLOW_STATIC_TOKENS: ${MSGMCP_OAUTH_ALLOW_STATIC_TOKENS:-true}
       MSGMCP_LOG_LEVEL: ${MSGMCP_LOG_LEVEL:-info}
       MSGMCP_LOG_FORMAT: ${MSGMCP_LOG_FORMAT:-json}
+    volumes:
+      # Directory mount so editors that replace the file are picked up by the
+      # hot-reload poller. Keep the file world-readable but not writable.
+      - ${MSGMCP_POLICY_DIR:-./policy}:/etc/msgmcp:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

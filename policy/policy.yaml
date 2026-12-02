@@ -1,0 +1,30 @@
+# msgmcp send policy (M5).
+#
+# The gateway reloads this file within ~2s, and immediately on SIGHUP.
+# `read_only: true` is the global kill switch: writes are denied while reads
+# keep working.
+#
+# Sending is DENIED by default. To allow a chat add a rule; chat ids are opaque
+# and can be copied from the list_chats tool.
+#
+# Example rules:
+# rules:
+#   - match: { chat: "wa:demo:alice@s.whatsapp.net" }
+#     send: allow
+#   - match: { account: "tg:personal", kind: group }
+#     send: confirm
+#
+# Volume limits and quiet hours are disabled by default. Examples:
+# limits:
+#   per_chat: 10/min
+#   global: 60/hour
+#   new_recipients_per_day: 0
+# quiet_hours: "23:00-07:00 Europe/Rome"
+
+defaults:
+  read: allow
+  send: deny
+
+rules: []
+
+read_only: false

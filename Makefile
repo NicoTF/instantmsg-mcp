@@ -15,7 +15,7 @@ LDFLAGS := -s -w \
 	-X github.com/NicoTF/instantmsg-mcp/internal/version.Date=$(DATE)
 
 .PHONY: help build test test-race test-integration test-conformance lint fmt proto proto-check \
-	proto-lint proto-format proto-breaking vuln docker-build up down logs clean
+	proto-lint proto-format proto-breaking vuln docker-build up down logs clean secrets-init
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -32,7 +32,7 @@ test-race: ## Run unit tests with the race detector
 
 test-integration: ## Run Postgres integration tests (requires MSGMCP_TEST_DATABASE_URL)
 	@test -n "$$MSGMCP_TEST_DATABASE_URL" || { echo "MSGMCP_TEST_DATABASE_URL is required" >&2; exit 1; }
-	CGO_ENABLED=1 $(GO) test -race -count=1 ./internal/db/... ./internal/connector/persistence/... ./internal/connector/telegram/... ./internal/connector/whatsapp/...
+	CGO_ENABLED=1 $(GO) test -race -count=1 ./internal/db/... ./internal/connector/persistence/... ./internal/connector/telegram/... ./internal/connector/whatsapp/... ./internal/audit/... ./internal/policy/...
 
 test-conformance: ## Run the official MCP conformance suite (requires Node/npx)
 	MSGMCP_CONFORMANCE_REQUIRED=1 $(GO) test -tags=conformance -count=1 -run TestMCPProtocolConformance -v ./internal/gateway
@@ -73,6 +73,9 @@ docker-build: ## Build the container image
 
 up: ## Start postgres, migrations and gateway
 	docker compose up --build -d
+
+secrets-init: ## Generate Docker secret files for compose.secrets.yaml
+	./deploy/secrets.sh
 
 down: ## Stop the compose stack
 	docker compose down
