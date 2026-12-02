@@ -13,6 +13,10 @@ import (
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
 )
 
+// MaxMessageBytes accommodates inline media uploads. The gRPC default of 4 MiB
+// is far too small for a send_media payload.
+const MaxMessageBytes = 64 << 20
+
 // NewClient wraps a gRPC connection as a ConnectorService client.
 func NewClient(conn grpc.ClientConnInterface) connectorv1.ConnectorServiceClient {
 	return connectorv1.NewConnectorServiceClient(conn)
@@ -25,6 +29,10 @@ func Dial(_ context.Context, target string, opts ...grpc.DialOption) (*grpc.Clie
 	if len(opts) == 0 {
 		opts = []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	}
+	opts = append(opts, grpc.WithDefaultCallOptions(
+		grpc.MaxCallSendMsgSize(MaxMessageBytes),
+		grpc.MaxCallRecvMsgSize(MaxMessageBytes),
+	))
 	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("dial connector %q: %w", target, err)

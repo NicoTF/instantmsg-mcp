@@ -32,6 +32,10 @@ func DialInProcess(_ context.Context, impl connectorv1.ConnectorServiceServer, o
 			return listener.DialContext(ctx)
 		}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallSendMsgSize(MaxMessageBytes),
+			grpc.MaxCallRecvMsgSize(MaxMessageBytes),
+		),
 	)
 	if err != nil {
 		server.Stop()

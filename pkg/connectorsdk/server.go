@@ -16,6 +16,10 @@ func Register(server grpc.ServiceRegistrar, impl connectorv1.ConnectorServiceSer
 
 // NewServer creates a gRPC server for serving a connector implementation.
 func NewServer(opts ...grpc.ServerOption) *grpc.Server {
+	opts = append(opts,
+		grpc.MaxRecvMsgSize(MaxMessageBytes),
+		grpc.MaxSendMsgSize(MaxMessageBytes),
+	)
 	return grpc.NewServer(opts...)
 }
 
