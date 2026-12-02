@@ -94,7 +94,7 @@ Ogni oggetto ha un id opaco `<connettore>:<account>:<id nativo>`, per esempio `w
 | Messaggio | `id`, `chat_id`, `sender_id`, `ts`, `direction`, `kind`, `text`, `reply_to_id`, `media_ref`, `edited_at`, `deleted`, `raw` (jsonb) | Chiave di idempotenza `(account_id, native_id)`; `kind` copre text, image, audio, video, document, sticker, location, contact, reaction, poll, system |
 | Contatto | `id`, `account_id`, `display_name`, `phone` o `username`, `is_saved` | Ricerca fuzzy con `pg_trgm` |
 | Evento | `seq` (bigserial), `type`, `payload`, `created_at` | Base del cursore: message.new, message.edited, message.deleted, receipt, chat.updated, account.status |
-| Token | `id`, `name`, `scopes`, `secret_hash`, `expires_at`, `revoked_at` | Statico in M1; solo hash SHA-256, sostituito da OAuth in M5 |
+| Token | `id`, `name`, `scopes`, `secret_hash`, `expires_at`, `revoked_at` | Statico in M1; solo hash SHA-256, affiancato da OAuth in M5 e disattivabile |
 
 Le **capability** di ogni account dichiarano cosa è possibile: `history_fetch`, `edit`, `delete_for_all`, `reactions`, `read_receipts`, `typing`, `max_upload_mb`, `formatting`. I tool restano gli stessi; se una capability manca, il tool risponde con un errore esplicito invece di fallire in modo opaco.
 
@@ -403,12 +403,28 @@ all'high-water mark.
 
 ### M3 · Connettore WhatsApp (8–10 gg)
 
-- [ ] sqlstore sullo schema `wa_store`, advisory lock per il singleton
-- [ ] Pairing con `PairPhone` e QR da CLI
-- [ ] Normalizzazione di messaggi, edit, revoche, reazioni e receipt; mappatura LID ↔ numero
-- [ ] Import di `HistorySync` a batch e idempotente
-- [ ] Invio testo e reply con menzioni; conversione della formattazione
-- [ ] Gestione di `LoggedOut`, `TemporaryBan`, `StreamReplaced` con stato account e alert
+Stato: completata il 1 dicembre 2026.
+
+- [x] sqlstore sullo schema `wa_store`, advisory lock per il singleton
+- [x] Pairing con `PairPhone` e QR da CLI
+- [x] Normalizzazione di messaggi, edit, revoche, reazioni e receipt; mappatura LID ↔ numero
+- [x] Import di `HistorySync` a batch e idempotente
+- [x] Invio testo e reply con menzioni; conversione della formattazione
+- [x] Gestione di `LoggedOut`, `TemporaryBan`, `StreamReplaced` con stato account e alert
+
+M3 non modifica il contratto gRPC: `TextContent.formatting` e `mention_ids`
+bastano per WhatsApp. WhatsApp non espone API per elencare chat o leggere lo
+storico, quindi il connettore mantiene un mirror locale (`whatsapp_chats`,
+`whatsapp_chat_aliases`, `whatsapp_messages`) usato dai tool di lettura; da M4
+l'ingester del gateway diventerà il modello pubblico. Il pairing importa lo
+storico iniziale in una finestra di grazia configurabile (`pair_sync_timeout`,
+default 120 s), altrimenti il primo `HistorySync` andrebbe perso. I limiti noti
+sono: solo testo in uscita (media, reazioni, edit e delete inviati arrivano con
+M4, non ancora implementata), canali `@newsletter` in sola lettura, nessun recupero affidabile dello
+storico precedente al pairing e sessione whatsmeow protetta da ruolo Postgres
+dedicato e volume cifrato (la cifratura applicativa del database whatsmeow non
+fa parte della v1). Il pairing richiede il connettore fermo perché il lock
+singleton è per account.
 
 ### M4 · Media, ricerca, eventi (6–8 gg)
 
@@ -420,12 +436,36 @@ all'high-water mark.
 
 ### M5 · Sicurezza di produzione (6–8 gg)
 
-- [ ] OAuth 2.1 resource server: metadata su `/.well-known/oauth-protected-resource`, `auth.RequireBearerToken`, validazione dell'audience
-- [ ] Integrazione con l'authorization server scelto, via CIMD
-- [ ] Policy engine completo: limiti, quiet hours, nuovi destinatari, kill switch, hot reload
-- [ ] Conferme via MRTR, `idempotency_key`, audit log
-- [ ] Cifratura delle sessioni, Docker secrets, reti separate, filesystem in sola lettura
-- [ ] Checklist di sicurezza: test negativi di auth, corpus di injection, rate limit
+Stato: completata il 1 dicembre 2026. M5 è stata implementata prima di M4 perché
+non dipende dall'ingester, dai media o dalla ricerca.
+
+- [x] OAuth 2.1 resource server: metadata su `/.well-known/oauth-protected-resource`, `auth.RequireBearerToken`, validazione dell'audience
+- [x] Integrazione con l'authorization server scelto, via CIMD
+- [x] Policy engine completo: limiti, quiet hours, nuovi destinatari, kill switch, hot reload
+- [x] Conferme via MRTR, `idempotency_key`, audit log
+- [x] Cifratura delle sessioni, Docker secrets, reti separate, filesystem in sola lettura
+- [x] Checklist di sicurezza: test negativi di auth, corpus di injection, rate limit
+
+M5 aggiunge un resource server OAuth 2.1 con JWT asimmetrici, PRM RFC 9728,
+discovery RFC 8414, cache JWKS e verifica di issuer/audience/scope. I token
+statici M1 restano affiancati e si disattivano con `oauth.allow_static_tokens`.
+L'authorization server è esterno e deve supportare i Client ID Metadata
+Documents (CIMD); `msgmcp oauth check` verifica metadata, JWKS e CIMD.
+
+La policy è un file YAML ricaricato a caldo: invio negato per default, regole
+per account/chat/kind, `read_only` come kill switch, quiet hours, limiti per
+chat/globali/nuovi destinatari persistenti su Postgres (`send_attempts`). Le
+conferme usano MRTR e uno `requestState` firmato con HMAC, perché il gateway è
+stateless; funzionano con i client 2026-07-28 e falliscono in modo esplicito con
+gli altri. Ogni scrittura produce una riga in `audit_log`, resa append-only con
+un trigger; se l'audit non è scrivibile l'invio è rifiutato.
+
+Per le sessioni: Telegram resta cifrata a livello applicativo; WhatsApp usa il
+ruolo Postgres dedicato e il volume cifrato previsti dalla sezione Sicurezza,
+non una cifratura applicativa della libreria. Il deployment di produzione usa
+`compose.secrets.yaml` e `deploy/secrets.sh` per database URL, password,
+chiave di conferma, credenziali Telegram e DSN WhatsApp; rootfs in sola
+lettura, reti separate e `cap_drop` erano già attivi da M0.
 
 ### M6 · Operatività e v1.0 (4–5 gg)
 
@@ -457,7 +497,7 @@ Sei scelte vanno chiuse prima di M2; le prime due cambiano il rischio dell'inter
 - [ ] Numero WhatsApp: secondario/dedicato o account principale?
 - [ ] Telegram: modalità utente come default (proposta) o solo bot?
 - [ ] Retention dei messaggi: tutto lo storico o una finestra (es. 90 giorni)?
-- [ ] Authorization server per M5: Keycloak, Authentik o Zitadel?
+- [x] Authorization server per M5: esterno e configurabile (Keycloak, Authentik o Zitadel); CIMD verificato con `msgmcp oauth check`.
 - [ ] Supporto ai client legacy 2025-11-25 oltre a 2026-07-28?
 - [ ] Trascrizione delle note vocali (modello locale) in v1.x o fuori perimetro?
 
