@@ -93,6 +93,86 @@ jobs:
         env:
           MSGMCP_TEST_DATABASE_URL: postgres://msgmcp:msgmcp@localhost:5432/msgmcp_test?sslmode=disable
 
+  backup-restore:
+    name: Encrypted backup and restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_USER: msgmcp
+          POSTGRES_PASSWORD: msgmcp
+          POSTGRES_DB: msgmcp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U msgmcp -d msgmcp_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgres://msgmcp:msgmcp@localhost:5432/msgmcp_test?sslmode=disable
+      RESTORE_URL: postgres://msgmcp:msgmcp@localhost:5432/msgmcp_restore?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Install PostgreSQL 17 client and age
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-17 age
+      - name: Migrate and seed the source database
+        run: |
+          MSGMCP_DATABASE_URL="$DATABASE_URL" go run ./cmd/msgmcp migrate
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO accounts (id, connector, display_name, status)
+            VALUES ('tg:ci', 'telegram', 'CI account', 'connected');
+          INSERT INTO chats (id, account_id, kind, title)
+            VALUES ('tg:ci:user:1', 'tg:ci', 'direct', 'CI chat');
+          INSERT INTO messages (id, chat_id, account_id, native_id, ts, direction, kind, text)
+            VALUES ('tg:ci:msg:1', 'tg:ci:user:1', 'tg:ci', '1', now(), 'incoming', 'text', 'backup test');
+          INSERT INTO events (account_id, type, payload)
+            VALUES ('tg:ci', 'message.new', '{"message_id":"tg:ci:msg:1"}'::jsonb);
+          INSERT INTO audit_log (tool, outcome, trace_id)
+            VALUES ('send_message', 'allowed', '4bf92f3577b34da6a3ce929d0e0e4736');
+          SQL
+      - name: Create an encrypted backup
+        run: |
+          age-keygen -o /tmp/age.key
+          mkdir -p /tmp/backups
+          ./deploy/backup.sh --database-url "$DATABASE_URL" --output /tmp/backups \
+            --age-recipient "$(age-keygen -y /tmp/age.key)" --no-secrets
+          test -n "$(find /tmp/backups -name 'msgmcp-*.tar.age' -print -quit)"
+      - name: Restore into a fresh database
+        run: |
+          psql "postgres://msgmcp:msgmcp@localhost:5432/postgres?sslmode=disable" -c "CREATE DATABASE msgmcp_restore"
+          archive=$(find /tmp/backups -name 'msgmcp-*.tar.age' -print -quit)
+          ./deploy/restore.sh "$archive" --database-url "$RESTORE_URL" \
+            --age-identity /tmp/age.key --skip-secrets
+      - name: Compare source and restored rows
+        run: |
+          query="select (select count(*) from accounts), (select count(*) from chats), (select count(*) from messages), (select count(*) from events), (select count(*) from audit_log)"
+          source=$(psql "$DATABASE_URL" -Atc "$query")
+          restored=$(psql "$RESTORE_URL" -Atc "$query")
+          echo "source:   $source"
+          echo "restored: $restored"
+          test "$source" = "$restored"
+      - name: Verify audit_log is still append-only
+        run: |
+          if psql "$RESTORE_URL" -v ON_ERROR_STOP=1 -c "UPDATE audit_log SET outcome = 'denied'" >/dev/null 2>&1; then
+            echo "audit_log UPDATE unexpectedly succeeded" >&2
+            exit 1
+          fi
+
   conformance:
     name: MCP conformance
     runs-on: ubuntu-latest

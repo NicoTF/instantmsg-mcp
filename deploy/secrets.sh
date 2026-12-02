@@ -65,6 +65,19 @@ if [ -z "${POSTGRES_PASSWORD:-}" ]; then
     exit 1
 fi
 
+# Optional age key for encrypted backups. The private key stays in secrets/
+# (gitignored) and must be stored offline with the other recovery material.
+if command -v age-keygen >/dev/null 2>&1; then
+    if [ ! -s "$dir/age.key" ]; then
+        age-keygen -o "$dir/age.key" 2>/dev/null
+        echo "created  secrets/age.key"
+    else
+        echo "keep    secrets/age.key"
+    fi
+    age-keygen -y "$dir/age.key" >"$dir/age_recipient"
+    chmod 600 "$dir/age.key" "$dir/age_recipient"
+fi
+
 write_if_missing postgres_password "$POSTGRES_PASSWORD"
 write_if_missing database_url "postgres://${POSTGRES_USER}:$(percent_encode "$POSTGRES_PASSWORD")@postgres:5432/${POSTGRES_DB}?sslmode=disable"
 write_if_missing confirmation_key "$(openssl rand -base64 32)"

@@ -15,7 +15,8 @@ LDFLAGS := -s -w \
 	-X github.com/NicoTF/instantmsg-mcp/internal/version.Date=$(DATE)
 
 .PHONY: help build test test-race test-integration test-conformance lint fmt proto proto-check \
-	proto-lint proto-format proto-breaking vuln docker-build up down logs clean secrets-init
+	proto-lint proto-format proto-breaking vuln docker-build up down logs clean secrets-init \
+	backup restore backup-check release-check
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -82,6 +83,22 @@ down: ## Stop the compose stack
 
 logs: ## Follow compose logs
 	docker compose logs -f
+
+backup: ## Create an age-encrypted database backup in ./backups
+	./deploy/backup.sh
+
+restore: ## Restore an archive: make restore ARCHIVE=backups/msgmcp-....tar.age
+	@test -n "$(ARCHIVE)" || { echo "ARCHIVE is required" >&2; exit 1; }
+	./deploy/restore.sh "$(ARCHIVE)"
+
+backup-check: ## Syntax-check the backup and restore scripts
+	sh -n deploy/backup.sh
+	sh -n deploy/restore.sh
+	sh -n deploy/secrets.sh
+
+release-check: ## Build a local 1.0.0 binary and print its version
+	$(MAKE) build VERSION=1.0.0
+	$(BINDIR)/msgmcp version
 
 clean: ## Remove build and local cache output
 	rm -rf $(BINDIR) .cache

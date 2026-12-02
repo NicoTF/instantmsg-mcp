@@ -4,6 +4,9 @@
 !.env.example
 /secrets/
 
+# Backups (encrypted; contain session keys)
+/backups/
+
 # Build and tooling output
 /bin/
 /.bin/
