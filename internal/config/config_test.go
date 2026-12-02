@@ -176,3 +176,129 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Fatalf("Load error = %v, want config file error", err)
 	}
 }
+
+func TestLoadSecurityDefaults(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp?sslmode=disable")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Gateway.PolicyFile != "" {
+		t.Errorf("policy file = %q, want empty", cfg.Gateway.PolicyFile)
+	}
+	if cfg.Gateway.ConfirmationDuration != 5*time.Minute {
+		t.Errorf("confirmation ttl = %s, want 5m", cfg.Gateway.ConfirmationDuration)
+	}
+	if len(cfg.Gateway.ConfirmationKeyBytes) != 0 {
+		t.Errorf("confirmation key = %d bytes, want none", len(cfg.Gateway.ConfirmationKeyBytes))
+	}
+	if cfg.OAuth.Issuer != "" {
+		t.Errorf("oauth issuer = %q, want empty", cfg.OAuth.Issuer)
+	}
+	if !cfg.OAuth.AllowStaticTokens {
+		t.Error("static tokens should be allowed by default")
+	}
+	if len(cfg.OAuth.Algorithms) == 0 {
+		t.Error("oauth algorithms default is empty")
+	}
+}
+
+func TestLoadDatabaseURLFile(t *testing.T) {
+	clearEnv(t)
+	path := filepath.Join(t.TempDir(), "database_url")
+	if err := os.WriteFile(path, []byte("postgres://file:file@db:5432/msgmcp\n"), 0o600); err != nil {
+		t.Fatalf("write database url: %v", err)
+	}
+	t.Setenv("MSGMCP_DATABASE_URL_FILE", path)
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Database.URL != "postgres://file:file@db:5432/msgmcp" { //nolint:gosec // test fixture
+		t.Fatalf("database url = %q", cfg.Database.URL)
+	}
+
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://both:both@db:5432/both")
+	if _, err := Load(""); err == nil {
+		t.Fatal("Load with both database.url and database.url_file should fail")
+	}
+}
+
+func TestLoadOAuth(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+	t.Setenv("MSGMCP_GATEWAY_PUBLIC_URL", "https://msgmcp.example.com")
+	t.Setenv("MSGMCP_OAUTH_ISSUER", "https://auth.example.com/realms/msgmcp/")
+	t.Setenv("MSGMCP_OAUTH_ALGORITHMS", "RS256, ES256")
+	t.Setenv("MSGMCP_OAUTH_ALLOW_STATIC_TOKENS", "false")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OAuth.Issuer != "https://auth.example.com/realms/msgmcp" {
+		t.Errorf("issuer = %q", cfg.OAuth.Issuer)
+	}
+	if cfg.OAuth.Audience != "https://msgmcp.example.com" {
+		t.Errorf("audience = %q", cfg.OAuth.Audience)
+	}
+	if strings.Join(cfg.OAuth.Algorithms, ",") != "RS256,ES256" {
+		t.Errorf("algorithms = %v", cfg.OAuth.Algorithms)
+	}
+	if cfg.OAuth.AllowStaticTokens {
+		t.Error("allow_static_tokens should be false")
+	}
+	if cfg.OAuth.ClockSkewDuration != 30*time.Second {
+		t.Errorf("clock skew = %s", cfg.OAuth.ClockSkewDuration)
+	}
+}
+
+func TestLoadOAuthValidation(t *testing.T) {
+	cases := map[string]string{
+		"plain http issuer": `oauth:
+  issuer: http://auth.example.com
+`,
+		"unsupported algorithm": `oauth:
+  issuer: https://auth.example.com
+  algorithms: [HS256]
+`,
+		"audience without issuer": `oauth:
+  audience: https://msgmcp.example.com
+`,
+		"negative clock skew": `oauth:
+  issuer: https://auth.example.com
+  clock_skew: -1s
+`,
+	}
+	for name, yaml := range cases {
+		t.Run(name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+			if _, err := Load(writeConfig(t, yaml)); err == nil {
+				t.Fatal("Load should fail")
+			}
+		})
+	}
+}
+
+func TestLoadConfirmationKey(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MSGMCP_DATABASE_URL", "postgres://msgmcp:secret@localhost:5432/msgmcp")
+	t.Setenv("MSGMCP_GATEWAY_CONFIRMATION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Gateway.ConfirmationKeyBytes) != 32 {
+		t.Fatalf("confirmation key = %d bytes", len(cfg.Gateway.ConfirmationKeyBytes))
+	}
+
+	t.Setenv("MSGMCP_GATEWAY_CONFIRMATION_KEY", "short")
+	if _, err := Load(""); err == nil {
+		t.Fatal("Load with an invalid confirmation key should fail")
+	}
+}

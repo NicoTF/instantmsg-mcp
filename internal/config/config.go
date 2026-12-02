@@ -11,10 +11,12 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/NicoTF/instantmsg-mcp/internal/auth"
 	"github.com/NicoTF/instantmsg-mcp/internal/logging"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/knadh/koanf/parsers/yaml"
@@ -28,6 +30,7 @@ type Config struct {
 	Log      Log      `koanf:"log"`
 	Database Database `koanf:"database"`
 	Gateway  Gateway  `koanf:"gateway"`
+	OAuth    OAuth    `koanf:"oauth"`
 	Telegram Telegram `koanf:"telegram"`
 	WhatsApp WhatsApp `koanf:"whatsapp"`
 }
@@ -40,7 +43,10 @@ type Log struct {
 
 // Database configures the Postgres connection pool.
 type Database struct {
-	URL      string `koanf:"url"`
+	URL string `koanf:"url"`
+	// URLFile reads the database URL from a file, for Docker secrets. Set
+	// either URL or URLFile, never both.
+	URLFile  string `koanf:"url_file"`
 	MaxConns int32  `koanf:"max_conns"`
 }
 
@@ -61,9 +67,41 @@ type Gateway struct {
 	// Connectors lists remote connector gRPC addresses. They are dialed
 	// lazily, so a connector that is still starting does not stop the gateway.
 	Connectors []ConnectorEndpoint `koanf:"connectors"`
+	// PolicyFile is the reloadable send policy. When empty the built-in policy
+	// applies: reads allowed, sends denied.
+	PolicyFile string `koanf:"policy_file"`
+	// ConfirmationKey signs the stateless MRTR confirmation state. It must
+	// decode to 32 bytes. ConfirmationKeyFile reads it from a Docker secret.
+	ConfirmationKey     string `koanf:"confirmation_key"`
+	ConfirmationKeyFile string `koanf:"confirmation_key_file"`
+	// ConfirmationTTL bounds how long a signed confirmation can be replayed.
+	ConfirmationTTL string `koanf:"confirmation_ttl"`
+
 	// Shutdown is the parsed ShutdownTimeout. It is derived during validation
 	// and cannot be set directly.
 	Shutdown time.Duration `koanf:"-"`
+	// ConfirmationKeyBytes and ConfirmationDuration are derived during
+	// validation and cannot be set directly.
+	ConfirmationKeyBytes []byte        `koanf:"-"`
+	ConfirmationDuration time.Duration `koanf:"-"`
+}
+
+// OAuth configures the OAuth 2.1 resource server. When Issuer is empty OAuth is
+// disabled and only static API tokens are accepted.
+type OAuth struct {
+	Issuer string `koanf:"issuer"`
+	// Audience is the expected RFC 8707 resource indicator. It defaults to
+	// gateway.public_url.
+	Audience string `koanf:"audience"`
+	// JWKSURL overrides authorization-server discovery when set.
+	JWKSURL    string   `koanf:"jwks_url"`
+	Algorithms []string `koanf:"algorithms"`
+	ClockSkew  string   `koanf:"clock_skew"`
+	// AllowStaticTokens keeps the M1 bearer tokens working alongside OAuth.
+	AllowStaticTokens bool `koanf:"allow_static_tokens"`
+
+	// ClockSkewDuration is derived during validation.
+	ClockSkewDuration time.Duration `koanf:"-"`
 }
 
 // Telegram configures the Telegram connector and login commands. The gateway
@@ -135,6 +173,14 @@ var defaults = map[string]any{
 	"gateway.public_url":             "http://127.0.0.1:8080",
 	"gateway.shutdown_timeout":       "10s",
 	"gateway.fake_connector":         false,
+	"gateway.policy_file":            "",
+	"gateway.confirmation_ttl":       "5m",
+	"oauth.issuer":                   "",
+	"oauth.audience":                 "",
+	"oauth.jwks_url":                 "",
+	"oauth.algorithms":               []string{"RS256", "PS256", "ES256", "EdDSA"},
+	"oauth.clock_skew":               "30s",
+	"oauth.allow_static_tokens":      true,
 	"telegram.account_id":            "tg:personal",
 	"telegram.mode":                  "user",
 	"telegram.grpc_listen":           "127.0.0.1:9090",
@@ -150,14 +196,25 @@ var defaults = map[string]any{
 // envKeys maps the supported environment variables to koanf keys. Empty values
 // are treated as unset.
 var envKeys = map[string]string{ //nolint:gosec // environment variable names, not credentials
-	"MSGMCP_LOG_LEVEL":                "log.level",
-	"MSGMCP_LOG_FORMAT":               "log.format",
-	"MSGMCP_DATABASE_URL":             "database.url",
-	"MSGMCP_DATABASE_MAX_CONNS":       "database.max_conns",
-	"MSGMCP_GATEWAY_LISTEN":           "gateway.listen",
-	"MSGMCP_GATEWAY_PUBLIC_URL":       "gateway.public_url",
-	"MSGMCP_GATEWAY_SHUTDOWN_TIMEOUT": "gateway.shutdown_timeout",
-	"MSGMCP_GATEWAY_FAKE_CONNECTOR":   "gateway.fake_connector",
+	"MSGMCP_LOG_LEVEL":                     "log.level",
+	"MSGMCP_LOG_FORMAT":                    "log.format",
+	"MSGMCP_DATABASE_URL":                  "database.url",
+	"MSGMCP_DATABASE_URL_FILE":             "database.url_file",
+	"MSGMCP_DATABASE_MAX_CONNS":            "database.max_conns",
+	"MSGMCP_GATEWAY_LISTEN":                "gateway.listen",
+	"MSGMCP_GATEWAY_PUBLIC_URL":            "gateway.public_url",
+	"MSGMCP_GATEWAY_SHUTDOWN_TIMEOUT":      "gateway.shutdown_timeout",
+	"MSGMCP_GATEWAY_FAKE_CONNECTOR":        "gateway.fake_connector",
+	"MSGMCP_GATEWAY_POLICY_FILE":           "gateway.policy_file",
+	"MSGMCP_GATEWAY_CONFIRMATION_KEY":      "gateway.confirmation_key",
+	"MSGMCP_GATEWAY_CONFIRMATION_KEY_FILE": "gateway.confirmation_key_file",
+	"MSGMCP_GATEWAY_CONFIRMATION_TTL":      "gateway.confirmation_ttl",
+
+	"MSGMCP_OAUTH_ISSUER":              "oauth.issuer",
+	"MSGMCP_OAUTH_AUDIENCE":            "oauth.audience",
+	"MSGMCP_OAUTH_JWKS_URL":            "oauth.jwks_url",
+	"MSGMCP_OAUTH_CLOCK_SKEW":          "oauth.clock_skew",
+	"MSGMCP_OAUTH_ALLOW_STATIC_TOKENS": "oauth.allow_static_tokens",
 
 	"MSGMCP_TELEGRAM_ACCOUNT_ID":            "telegram.account_id",
 	"MSGMCP_TELEGRAM_MODE":                  "telegram.mode",
@@ -236,6 +293,9 @@ func envOverrides() (map[string]any, error) {
 		}
 		overrides["gateway.connectors"] = connectors
 	}
+	if raw := os.Getenv("MSGMCP_OAUTH_ALGORITHMS"); raw != "" {
+		overrides["oauth.algorithms"] = splitCSV(raw)
+	}
 	return overrides, nil
 }
 
@@ -278,10 +338,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("log.format: unsupported value %q (want json or text)", c.Log.Format)
 	}
 
-	if c.Database.URL == "" {
-		return errors.New("database.url is required (set MSGMCP_DATABASE_URL)")
-	}
-	if err := validateDatabaseURL(c.Database.URL); err != nil {
+	if err := c.resolveDatabaseURL(); err != nil {
 		return err
 	}
 	if c.Database.MaxConns < 1 || c.Database.MaxConns > 1000 {
@@ -307,7 +364,156 @@ func (c *Config) validate() error {
 	if err := validateConnectorEndpoints(c.Gateway.Connectors); err != nil {
 		return err
 	}
+	if err := c.validateSecurity(); err != nil {
+		return err
+	}
+	if err := c.validateOAuth(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// resolveDatabaseURL reads database.url_file when configured and validates the
+// effective URL.
+func (c *Config) resolveDatabaseURL() error {
+	filePath := strings.TrimSpace(c.Database.URLFile)
+	c.Database.URL = strings.TrimSpace(c.Database.URL)
+	switch {
+	case filePath != "" && c.Database.URL != "":
+		return errors.New("database.url: set either the value or the file, not both")
+	case filePath != "":
+		raw, err := os.ReadFile(filePath) //nolint:gosec // operator-supplied secret file path
+		if err != nil {
+			return fmt.Errorf("database.url_file: read secret file: %w", err)
+		}
+		value := strings.TrimSpace(string(raw))
+		if value == "" {
+			return errors.New("database.url_file: secret file is empty")
+		}
+		c.Database.URL = value
+	}
+	if c.Database.URL == "" {
+		return errors.New("database.url is required (set MSGMCP_DATABASE_URL or MSGMCP_DATABASE_URL_FILE)")
+	}
+	return validateDatabaseURL(c.Database.URL)
+}
+
+// validateSecurity validates the policy, confirmation and kill-switch settings.
+func (c *Config) validateSecurity() error {
+	c.Gateway.PolicyFile = strings.TrimSpace(c.Gateway.PolicyFile)
+
+	keyRaw, err := resolveOptionalSecret(c.Gateway.ConfirmationKey, c.Gateway.ConfirmationKeyFile, "gateway.confirmation_key")
+	if err != nil {
+		return err
+	}
+	if keyRaw != "" {
+		key, err := decodeKey32(keyRaw, "gateway.confirmation_key")
+		if err != nil {
+			return err
+		}
+		c.Gateway.ConfirmationKeyBytes = key
+	}
+
+	ttl, err := time.ParseDuration(c.Gateway.ConfirmationTTL)
+	if err != nil {
+		return fmt.Errorf("gateway.confirmation_ttl: %w", err)
+	}
+	if ttl < 30*time.Second || ttl > 15*time.Minute {
+		return errors.New("gateway.confirmation_ttl: must be between 30s and 15m")
+	}
+	c.Gateway.ConfirmationDuration = ttl
+	return nil
+}
+
+// validateOAuth validates the resource-server settings. An empty issuer means
+// OAuth is disabled.
+func (c *Config) validateOAuth() error {
+	o := &c.OAuth
+	o.Issuer = strings.TrimRight(strings.TrimSpace(o.Issuer), "/")
+	o.Audience = strings.TrimRight(strings.TrimSpace(o.Audience), "/")
+	o.JWKSURL = strings.TrimSpace(o.JWKSURL)
+
+	if o.Issuer == "" {
+		if o.JWKSURL != "" || o.Audience != "" {
+			return errors.New("oauth.issuer is required when oauth.audience or oauth.jwks_url is set")
+		}
+		return nil
+	}
+	if err := validateRemoteURL(o.Issuer, "oauth.issuer"); err != nil {
+		return err
+	}
+	if o.Audience == "" {
+		o.Audience = strings.TrimRight(c.Gateway.PublicURL, "/")
+	}
+	if err := validateRemoteURL(o.Audience, "oauth.audience"); err != nil {
+		return err
+	}
+	if o.JWKSURL != "" {
+		if err := validateRemoteURL(o.JWKSURL, "oauth.jwks_url"); err != nil {
+			return err
+		}
+	}
+	if len(o.Algorithms) == 0 {
+		return errors.New("oauth.algorithms: at least one signing algorithm is required")
+	}
+	seen := make(map[string]struct{}, len(o.Algorithms))
+	algorithms := make([]string, 0, len(o.Algorithms))
+	for _, raw := range o.Algorithms {
+		algorithm := strings.TrimSpace(raw)
+		if algorithm == "" {
+			continue
+		}
+		if !slices.Contains(auth.SupportedAlgorithms, algorithm) {
+			return fmt.Errorf("oauth.algorithms: unsupported %q (supported: %s)", algorithm, strings.Join(auth.SupportedAlgorithms, ", "))
+		}
+		if _, exists := seen[algorithm]; exists {
+			continue
+		}
+		seen[algorithm] = struct{}{}
+		algorithms = append(algorithms, algorithm)
+	}
+	if len(algorithms) == 0 {
+		return errors.New("oauth.algorithms: at least one signing algorithm is required")
+	}
+	o.Algorithms = algorithms
+
+	skew, err := time.ParseDuration(o.ClockSkew)
+	if err != nil {
+		return fmt.Errorf("oauth.clock_skew: %w", err)
+	}
+	if skew < 0 || skew > 5*time.Minute {
+		return errors.New("oauth.clock_skew: must be between 0 and 5m")
+	}
+	o.ClockSkewDuration = skew
+	return nil
+}
+
+// validateRemoteURL accepts absolute http(s) URLs, with plain HTTP only for
+// loopback development endpoints.
+func validateRemoteURL(raw, name string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("%s: must be a valid absolute URL", name)
+	}
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(parsed.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("%s: plain HTTP is only allowed for loopback hosts", name)
+	default:
+		return fmt.Errorf("%s: scheme must be https", name)
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func validateConnectorEndpoints(connectors []ConnectorEndpoint) error {
@@ -376,7 +582,7 @@ func (c *Config) ValidateTelegram() error {
 	if err != nil {
 		return err
 	}
-	key, err := decodeSessionKey(keyRaw)
+	key, err := decodeKey32(keyRaw, "telegram.session_key")
 	if err != nil {
 		return err
 	}
@@ -533,7 +739,7 @@ func resolveSecret(value, path, name string) (string, error) {
 	}
 }
 
-func decodeSessionKey(raw string) ([]byte, error) {
+func decodeKey32(raw, name string) ([]byte, error) {
 	raw = strings.TrimSpace(raw)
 	if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 32 {
 		return decoded, nil
@@ -545,7 +751,7 @@ func decodeSessionKey(raw string) ([]byte, error) {
 			return decoded, nil
 		}
 	}
-	return nil, errors.New("telegram.session_key: must decode to 32 bytes (base64 or hex)")
+	return nil, fmt.Errorf("%s: must decode to 32 bytes (base64 or hex)", name)
 }
 
 func validateDatabaseURL(raw string) error {
