@@ -47,13 +47,22 @@ func TestMigrateUpDown(t *testing.T) {
 		"telegram_peers", "telegram_peer_phones", "telegram_peer_meta",
 		"whatsapp_chats", "whatsapp_chat_aliases", "whatsapp_messages",
 		"connector_outbox", "connector_event_cursors", "connector_send_results",
-		"send_attempts"} {
+		"send_attempts", "contacts"} {
 		if !tableExists(ctx, t, sqlDB, table) {
 			t.Fatalf("table %s does not exist after migration", table)
 		}
 	}
 	if !schemaExists(ctx, t, sqlDB, "wa_store") {
 		t.Fatal("schema wa_store does not exist after migration")
+	}
+	for _, column := range []struct{ table, name string }{
+		{"messages", "search_simple"},
+		{"messages", "search_italian"},
+		{"events", "source_seq"},
+	} {
+		if !columnExists(ctx, t, sqlDB, column.table, column.name) {
+			t.Fatalf("column %s.%s does not exist after migration", column.table, column.name)
+		}
 	}
 
 	_, err = sqlDB.ExecContext(ctx,
@@ -100,7 +109,7 @@ func TestMigrateUpDown(t *testing.T) {
 		"telegram_peers", "telegram_peer_phones", "telegram_peer_meta",
 		"whatsapp_chats", "whatsapp_chat_aliases", "whatsapp_messages",
 		"connector_outbox", "connector_event_cursors", "connector_send_results",
-		"send_attempts"} {
+		"send_attempts", "contacts"} {
 		if tableExists(ctx, t, sqlDB, table) {
 			t.Fatalf("table %s still exists after rollback", table)
 		}
@@ -122,7 +131,7 @@ func dropSchema(t *testing.T, dsn string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sqlDB.ExecContext(ctx, `
-		DROP TABLE IF EXISTS send_attempts, connector_send_results, connector_event_cursors, connector_outbox,
+		DROP TABLE IF EXISTS contacts, send_attempts, connector_send_results, connector_event_cursors, connector_outbox,
 			telegram_peer_meta, telegram_peer_phones, telegram_peers, telegram_access_hashes,
 			telegram_channels, telegram_update_states, telegram_sessions,
 			whatsapp_messages, whatsapp_chat_aliases, whatsapp_chats,
@@ -159,6 +168,20 @@ func schemaExists(ctx context.Context, t *testing.T, sqlDB *sql.DB, schema strin
 		)`, schema).Scan(&exists)
 	if err != nil {
 		t.Fatalf("check schema %s: %v", schema, err)
+	}
+	return exists
+}
+
+func columnExists(ctx context.Context, t *testing.T, sqlDB *sql.DB, table, column string) bool {
+	t.Helper()
+	var exists bool
+	err := sqlDB.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2
+		)`, table, column).Scan(&exists)
+	if err != nil {
+		t.Fatalf("check column %s.%s: %v", table, column, err)
 	}
 	return exists
 }
