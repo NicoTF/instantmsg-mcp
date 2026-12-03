@@ -3,7 +3,10 @@
 La release v1.0.0 è prodotta da `.github/workflows/release.yml` al push di un
 tag `v*.*.*`. Il workflow esegue i test, compila i binari per Linux e macOS
 (amd64/arm64), costruisce e pubblica l'immagine multi-arch su GHCR, genera
-checksum e SBOM e firma con cosign in modalità keyless.
+checksum e SBOM e firma con cosign in modalità keyless. L'immagine di ogni
+architettura è costruita in un job separato e in parallelo (cross-compilazione
+Go, senza emulazione); i digest vengono poi uniti in un unico manifest
+multi-arch, che è quello firmato con cosign.
 
 ## Creare una release
 
