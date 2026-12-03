@@ -30,6 +30,15 @@ Il repository deve avere `id-token: write` (per cosign keyless) e
 `packages: write`; il workflow li dichiara già. Se il package GHCR è privato,
 rendilo pubblico o documenta le credenziali per il pull.
 
+### Esecuzione manuale
+
+Il workflow si può avviare anche a mano (Actions → Release → *Run workflow*,
+oppure `gh workflow run release.yml -f tag=v1.0.1`) indicando un tag
+`vX.Y.Z` già esistente: il codice viene preso dal tag, mentre il file del
+workflow è quello del branch scelto. Utile per ripubblicare un tag la cui
+release è fallita, senza ricrearlo. Se la release GitHub del tag esiste già,
+eliminala prima di rilanciare.
+
 ## Verificare l'immagine
 
 ```sh
