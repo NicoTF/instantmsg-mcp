@@ -209,6 +209,26 @@ conversazioni osservate dal pairing in avanti. Gli id nativi `@lid` e i numeri
 di telefono sono mappati allo stesso contatto tramite la LID map di whatsmeow e
 la tabella degli alias, così una conversazione non si spezza in due.
 
+Il contatore `unread` del mirror segue lo stato di lettura degli altri
+dispositivi dell'account:
+
+- i messaggi in ingresso lo incrementano; reazioni e notifiche di sistema no;
+- le ricevute `read-self`/`played-self` (chat letta sul telefono o su WhatsApp
+  Web) lo riducono ai soli messaggi più recenti di quelli letti;
+- "segna come letta/non letta" dal telefono viene rispecchiato (non letta vale
+  almeno 1, perché WhatsApp non conserva un conteggio);
+- un messaggio inviato da un altro dispositivo segna la chat come letta;
+- archiviazione e silenziamento dal telefono aggiornano `archived` e `muted`;
+- l'import dello storico del pairing (`INITIAL_BOOTSTRAP`, `RECENT`, `FULL`)
+  imposta il contatore riportato dal telefono anche sulle chat già note, purché
+  non siano arrivati messaggi più recenti dello snapshot.
+
+All'avvio il connettore riallinea i contatori rimasti indietro: in una chat in
+cui hai risposto restano non letti solo i messaggi successivi all'ultima
+risposta. Le ricevute già consumate senza aggiornare il mirror (versioni
+precedenti del connettore) non sono recuperabili: per contatori esatti rifai il
+pairing (`pair --force`), altrimenti azzera le singole chat con `mark_read`.
+
 Limiti e confini di M3:
 
 - testo e, da M4, media in uscita (immagine, video, audio/vocale, documento);
