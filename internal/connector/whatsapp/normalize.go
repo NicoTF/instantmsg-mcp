@@ -101,7 +101,13 @@ func (n *normalizer) ingestEvent(ctx context.Context, evt *events.Message, histo
 		UnreadDelta:   delta,
 	}
 	if kind == connectorv1.ChatKind_CHAT_KIND_DIRECT {
-		seed.Title = n.contactName(ctx, evt.Info.Chat, evt.Info.PushName)
+		// The push name belongs to the sender: on outgoing messages it is the
+		// account's own name, and history imports already titled the chat.
+		pushName := ""
+		if !history && !evt.Info.IsFromMe {
+			pushName = evt.Info.PushName
+		}
+		seed.Title = n.contactName(ctx, evt.Info.Chat, pushName)
 	}
 
 	senderID := ""
@@ -338,11 +344,16 @@ func (n *normalizer) handleHistorySync(ctx context.Context, data *waHistorySync.
 			n.logger.Warn("whatsapp history chat resolve failed", "error", err)
 			continue
 		}
+		kind := ChatKindFor(preferred)
 		seed := store.ChatSeed{
 			NativeJID: nativeJID,
-			Kind:      ChatKindFor(preferred),
+			Kind:      kind,
 			Title:     conversation.GetName(),
 			Aliases:   allAliases,
+		}
+		if kind == connectorv1.ChatKind_CHAT_KIND_DIRECT {
+			seed.Title = n.contactName(ctx, preferred,
+				firstNonEmpty(conversation.GetDisplayName(), conversation.GetName()))
 		}
 		if conversation.UnreadCount != nil {
 			unread := int32(conversation.GetUnreadCount()) //nolint:gosec // WhatsApp unread counts are bounded

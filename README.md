@@ -209,6 +209,12 @@ conversazioni osservate dal pairing in avanti. Gli id nativi `@lid` e i numeri
 di telefono sono mappati allo stesso contatto tramite la LID map di whatsmeow e
 la tabella degli alias, così una conversazione non si spezza in due.
 
+Il titolo di una chat diretta è il `display_name` del contatto (nome in rubrica,
+poi push name o nome business). Se il contatto non è noto si usa il nome
+riportato dall'import dello storico o il push name dell'ultimo messaggio
+ricevuto; i messaggi inviati non cambiano il titolo, perché il loro push name è
+quello dell'account.
+
 Il contatore `unread` del mirror segue lo stato di lettura degli altri
 dispositivi dell'account:
 
