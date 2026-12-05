@@ -29,6 +29,7 @@ var ErrNotPaired = errors.New("no paired WhatsApp device; run \"msgmcp pair\" fi
 
 const (
 	statusTransitionTimeout = 5 * time.Second
+	unreadReconcileTimeout  = 30 * time.Second
 	historyImportWorkers    = 2
 )
 
@@ -131,6 +132,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return ErrNotPaired
 	}
 	r.refreshIdentity()
+	r.reconcileUnread(ctx)
 	if err := r.client.ConnectContext(ctx); err != nil {
 		return fmt.Errorf("connect whatsapp client: %w", err)
 	}
@@ -139,6 +141,22 @@ func (r *Runtime) Start(ctx context.Context) error {
 			"account_id", r.cfg.AccountID)
 	}
 	return nil
+}
+
+// reconcileUnread lowers unread counters left stale while read receipts from
+// the account's other devices were not mirrored. Failures are not fatal.
+func (r *Runtime) reconcileUnread(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, unreadReconcileTimeout)
+	defer cancel()
+	changed, err := r.store.ReconcileUnreadFromReplies(ctx)
+	if err != nil {
+		r.logger.Warn("whatsapp unread reconciliation failed", "account_id", r.cfg.AccountID, "error", err)
+		return
+	}
+	if changed > 0 {
+		r.logger.Info("whatsapp unread counters reconciled from replies",
+			"account_id", r.cfg.AccountID, "chats", changed)
+	}
 }
 
 // Wait blocks until the process context ends or the runtime requests shutdown.
@@ -187,6 +205,12 @@ func (r *Runtime) handleEvent(raw any) {
 		r.runNormalizer("group info", func() error { return r.normalizer.handleGroupInfo(ctx, evt) })
 	case *events.JoinedGroup:
 		r.runNormalizer("joined group", func() error { return r.normalizer.handleJoinedGroup(ctx, &evt.GroupInfo) })
+	case *events.MarkChatAsRead:
+		r.runNormalizer("mark chat as read", func() error { return r.normalizer.handleMarkChatAsRead(ctx, evt) })
+	case *events.Archive:
+		r.runNormalizer("archive", func() error { return r.normalizer.handleArchive(ctx, evt) })
+	case *events.Mute:
+		r.runNormalizer("mute", func() error { return r.normalizer.handleMute(ctx, evt) })
 	case *events.HistorySync:
 		r.historySeen.Add(1)
 		r.historyDone.Store(int64(evt.Data.GetProgress()))

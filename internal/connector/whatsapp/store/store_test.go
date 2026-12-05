@@ -347,6 +347,192 @@ func TestIngestReceipt(t *testing.T) {
 	}
 }
 
+// ingestIncoming mirrors one live incoming message that raises the counter.
+func ingestIncoming(t *testing.T, st *wastore.Store, nativeID string, at time.Time, kind connectorv1.MessageKind) {
+	t.Helper()
+	record := messageRecord(aliceJID, nativeID, at)
+	record.Kind = kind
+	if kind != connectorv1.MessageKind_MESSAGE_KIND_REACTION {
+		record.Chat.UnreadDelta = 1
+	}
+	if _, err := st.IngestMessage(context.Background(), record); err != nil {
+		t.Fatalf("IngestMessage %s: %v", nativeID, err)
+	}
+}
+
+func unreadOf(t *testing.T, st *wastore.Store, chatID string) int32 {
+	t.Helper()
+	chat, _, err := st.GetChat(context.Background(), chatID)
+	if err != nil {
+		t.Fatalf("GetChat: %v", err)
+	}
+	return chat.GetUnread()
+}
+
+func TestApplyRead(t *testing.T) {
+	pool, st := setup(t)
+	ctx := context.Background()
+	chatID := testAccount + ":" + aliceJID
+
+	ingestIncoming(t, st, "M1", baseTime, connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	ingestIncoming(t, st, "M2", baseTime.Add(time.Minute), connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	ingestIncoming(t, st, "R1", baseTime.Add(90*time.Second), connectorv1.MessageKind_MESSAGE_KIND_REACTION)
+	ingestIncoming(t, st, "M3", baseTime.Add(2*time.Minute), connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	if got := unreadOf(t, st, chatID); got != 3 {
+		t.Fatalf("unread before read = %d, want 3", got)
+	}
+	updates := countEvents(t, pool, "chat.updated")
+
+	// A read covering M2 leaves only M3; the reaction is not counted.
+	chat, changed, err := st.ApplyRead(ctx, chatID, []string{"M1", "M2"}, baseTime.Add(time.Hour))
+	if err != nil || !changed || chat.GetUnread() != 1 {
+		t.Fatalf("ApplyRead known ids = %+v, %v, %v", chat, changed, err)
+	}
+	if got := countEvents(t, pool, "chat.updated"); got != updates+1 {
+		t.Fatalf("chat.updated events = %d, want %d", got, updates+1)
+	}
+
+	// An older threshold never raises the counter and emits nothing.
+	if _, changed, err := st.ApplyRead(ctx, chatID, []string{"unknown"}, baseTime.Add(-time.Hour)); err != nil || changed {
+		t.Fatalf("ApplyRead older threshold = %v, %v", changed, err)
+	}
+	if got := unreadOf(t, st, chatID); got != 1 {
+		t.Fatalf("unread after older read = %d, want 1", got)
+	}
+	if got := countEvents(t, pool, "chat.updated"); got != updates+1 {
+		t.Fatalf("chat.updated events after no-op = %d", got)
+	}
+
+	// Unknown ids fall back to the receipt timestamp.
+	if _, changed, err := st.ApplyRead(ctx, chatID, []string{"unknown"}, baseTime.Add(3*time.Minute)); err != nil || !changed {
+		t.Fatalf("ApplyRead fallback = %v, %v", changed, err)
+	}
+	if got := unreadOf(t, st, chatID); got != 0 {
+		t.Fatalf("unread after fallback read = %d, want 0", got)
+	}
+
+	// Unknown chats are ignored.
+	if _, changed, err := st.ApplyRead(ctx, testAccount+":missing@s.whatsapp.net", nil, baseTime); err != nil || changed {
+		t.Fatalf("ApplyRead unknown chat = %v, %v", changed, err)
+	}
+}
+
+func TestMarkChatUnread(t *testing.T) {
+	_, st := setup(t)
+	ctx := context.Background()
+	chatID := testAccount + ":" + aliceJID
+	if _, err := st.EnsureChat(ctx, chatSeed(aliceJID, connectorv1.ChatKind_CHAT_KIND_DIRECT, "Alice")); err != nil {
+		t.Fatalf("EnsureChat: %v", err)
+	}
+	if _, changed, err := st.MarkChatUnread(ctx, chatID); err != nil || !changed {
+		t.Fatalf("MarkChatUnread = %v, %v", changed, err)
+	}
+	if got := unreadOf(t, st, chatID); got != 1 {
+		t.Fatalf("unread = %d, want 1", got)
+	}
+	ingestIncoming(t, st, "M1", baseTime, connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	ingestIncoming(t, st, "M2", baseTime.Add(time.Minute), connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	if _, changed, err := st.MarkChatUnread(ctx, chatID); err != nil || changed {
+		t.Fatalf("MarkChatUnread on unread chat = %v, %v", changed, err)
+	}
+	if got := unreadOf(t, st, chatID); got != 3 {
+		t.Fatalf("unread = %d, want 3", got)
+	}
+	if _, changed, err := st.MarkChatUnread(ctx, testAccount+":missing@s.whatsapp.net"); err != nil || changed {
+		t.Fatalf("MarkChatUnread unknown chat = %v, %v", changed, err)
+	}
+}
+
+func TestUnreadSnapshot(t *testing.T) {
+	pool, st := setup(t)
+	ctx := context.Background()
+	chatID := testAccount + ":" + aliceJID
+	for i, id := range []string{"M1", "M2", "M3", "M4", "M5"} {
+		ingestIncoming(t, st, id, baseTime.Add(time.Duration(i)*time.Minute), connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	}
+	if got := unreadOf(t, st, chatID); got != 5 {
+		t.Fatalf("unread = %d, want 5", got)
+	}
+
+	// A snapshot older than the mirrored messages is ignored.
+	zero := int32(0)
+	stale := wastore.ChatSeed{NativeJID: aliceJID, UnreadSet: &zero, UnreadSnapshot: true, LastMessageAt: baseTime}
+	if _, err := st.EnsureChat(ctx, stale); err != nil {
+		t.Fatalf("EnsureChat stale snapshot: %v", err)
+	}
+	if got := unreadOf(t, st, chatID); got != 5 {
+		t.Fatalf("unread after stale snapshot = %d, want 5", got)
+	}
+
+	// Without the snapshot flag the counter of an existing chat is kept.
+	plain := wastore.ChatSeed{NativeJID: aliceJID, UnreadSet: &zero, LastMessageAt: baseTime.Add(time.Hour)}
+	if _, err := st.EnsureChat(ctx, plain); err != nil {
+		t.Fatalf("EnsureChat plain: %v", err)
+	}
+	if got := unreadOf(t, st, chatID); got != 5 {
+		t.Fatalf("unread after plain seed = %d, want 5", got)
+	}
+
+	// A current snapshot is authoritative and emits chat.updated.
+	updates := countEvents(t, pool, "chat.updated")
+	two := int32(2)
+	current := wastore.ChatSeed{NativeJID: aliceJID, UnreadSet: &two, UnreadSnapshot: true, LastMessageAt: baseTime.Add(2 * time.Hour)}
+	if _, err := st.EnsureChat(ctx, current); err != nil {
+		t.Fatalf("EnsureChat current snapshot: %v", err)
+	}
+	if got := unreadOf(t, st, chatID); got != 2 {
+		t.Fatalf("unread after snapshot = %d, want 2", got)
+	}
+	if got := countEvents(t, pool, "chat.updated"); got != updates+1 {
+		t.Fatalf("chat.updated events = %d, want %d", got, updates+1)
+	}
+}
+
+func TestReconcileUnreadFromReplies(t *testing.T) {
+	pool, st := setup(t)
+	ctx := context.Background()
+	chatID := testAccount + ":" + aliceJID
+
+	ingestIncoming(t, st, "M1", baseTime, connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	reply := messageRecord(aliceJID, "O1", baseTime.Add(time.Minute))
+	reply.Direction = connectorv1.Direction_DIRECTION_OUTGOING
+	if _, err := st.IngestMessage(ctx, reply); err != nil {
+		t.Fatalf("IngestMessage reply: %v", err)
+	}
+	ingestIncoming(t, st, "M2", baseTime.Add(2*time.Minute), connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	ingestIncoming(t, st, "M3", baseTime.Add(3*time.Minute), connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+
+	// A group without any outgoing message is left alone.
+	groupChatID := testAccount + ":" + groupJID
+	group := messageRecord(groupJID, "G1", baseTime)
+	group.Chat.Kind = connectorv1.ChatKind_CHAT_KIND_GROUP
+	group.Chat.UnreadDelta = 1
+	if _, err := st.IngestMessage(ctx, group); err != nil {
+		t.Fatalf("IngestMessage group: %v", err)
+	}
+
+	if got := unreadOf(t, st, chatID); got != 3 {
+		t.Fatalf("unread before reconcile = %d, want 3", got)
+	}
+	updates := countEvents(t, pool, "chat.updated")
+	changed, err := st.ReconcileUnreadFromReplies(ctx)
+	if err != nil || changed != 1 {
+		t.Fatalf("ReconcileUnreadFromReplies = %d, %v", changed, err)
+	}
+	if got := unreadOf(t, st, chatID); got != 2 {
+		t.Fatalf("unread after reconcile = %d, want 2", got)
+	}
+	if got := unreadOf(t, st, groupChatID); got != 1 {
+		t.Fatalf("group unread after reconcile = %d, want 1", got)
+	}
+	if got := countEvents(t, pool, "chat.updated"); got != updates+1 {
+		t.Fatalf("chat.updated events = %d, want %d", got, updates+1)
+	}
+	if changed, err := st.ReconcileUnreadFromReplies(ctx); err != nil || changed != 0 {
+		t.Fatalf("second reconcile = %d, %v", changed, err)
+	}
+}
+
 func TestEnsureSchemaAndAccountLock(t *testing.T) {
 	dsn := os.Getenv("MSGMCP_TEST_DATABASE_URL")
 	if dsn == "" {

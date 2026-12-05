@@ -90,7 +90,7 @@ func (n *normalizer) ingestEvent(ctx context.Context, evt *events.Message, histo
 		timestamp = time.Now().UTC()
 	}
 	delta := int32(0)
-	if !history && !evt.Info.IsFromMe {
+	if !history && !evt.Info.IsFromMe && countsAsUnread(content.Kind) {
 		delta = 1
 	}
 	seed := store.ChatSeed{
@@ -147,10 +147,24 @@ func (n *normalizer) ingestEvent(ctx context.Context, evt *events.Message, histo
 		"inserted", inserted,
 		"history", history,
 	)
+	if inserted && !history && evt.Info.IsFromMe && countsAsUnread(content.Kind) {
+		// Writing in a chat from another device implies having read it.
+		if _, _, err := n.store.ApplyRead(ctx, chatID, nil, timestamp); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
-// handleReceipt normalizes a delivery/read receipt.
+// countsAsUnread reports whether WhatsApp counts a message kind as unread.
+// Reactions and system notices do not raise the unread badge.
+func countsAsUnread(kind connectorv1.MessageKind) bool {
+	return kind != connectorv1.MessageKind_MESSAGE_KIND_REACTION &&
+		kind != connectorv1.MessageKind_MESSAGE_KIND_SYSTEM
+}
+
+// handleReceipt normalizes a delivery/read receipt. Read receipts sent by the
+// account's own devices also lower the mirrored unread counter.
 func (n *normalizer) handleReceipt(ctx context.Context, evt *events.Receipt) error {
 	if evt == nil || evt.Chat.IsEmpty() || len(evt.MessageIDs) == 0 {
 		return nil
@@ -164,15 +178,21 @@ func (n *normalizer) handleReceipt(ctx context.Context, evt *events.Receipt) err
 	default:
 		return nil
 	}
-	nativeJID, _, err := n.resolveChat(ctx, evt.Chat, types.EmptyJID)
+	alt := types.EmptyJID
+	if evt.IsFromMe {
+		alt = evt.RecipientAlt
+	}
+	nativeJID, _, err := n.resolveChat(ctx, evt.Chat, alt)
 	if err != nil {
 		return err
 	}
 	chatID := store.ChatID(n.accountID, nativeJID)
 	ids := make([]string, 0, len(evt.MessageIDs))
+	nativeIDs := make([]string, 0, len(evt.MessageIDs))
 	for _, id := range evt.MessageIDs {
 		if id != "" {
 			ids = append(ids, store.MessageID(chatID, id))
+			nativeIDs = append(nativeIDs, id)
 		}
 	}
 	if len(ids) == 0 {
@@ -182,12 +202,91 @@ func (n *normalizer) handleReceipt(ctx context.Context, evt *events.Receipt) err
 	if timestamp.IsZero() {
 		timestamp = time.Now().UTC()
 	}
-	return n.store.IngestReceipt(ctx, &connectorv1.Receipt{
+	if err := n.store.IngestReceipt(ctx, &connectorv1.Receipt{
 		ChatId:     chatID,
 		MessageIds: ids,
 		Type:       receiptType,
 		Timestamp:  timestamppb.New(timestamp),
-	})
+	}); err != nil {
+		return err
+	}
+	if !evt.IsFromMe || receiptType != connectorv1.ReceiptType_RECEIPT_TYPE_READ {
+		return nil
+	}
+	chat, changed, err := n.store.ApplyRead(ctx, chatID, nativeIDs, timestamp)
+	if err != nil {
+		return err
+	}
+	if changed {
+		n.logger.Debug("whatsapp chat read on another device",
+			"chat_id", chatID, "unread", chat.GetUnread())
+	}
+	return nil
+}
+
+// handleMarkChatAsRead mirrors "mark as read/unread" from another device.
+func (n *normalizer) handleMarkChatAsRead(ctx context.Context, evt *events.MarkChatAsRead) error {
+	if evt == nil || evt.JID.IsEmpty() || evt.Action == nil {
+		return nil
+	}
+	nativeJID, _, err := n.resolveChat(ctx, evt.JID, types.EmptyJID)
+	if err != nil {
+		return err
+	}
+	chatID := store.ChatID(n.accountID, nativeJID)
+	if !evt.Action.GetRead() {
+		_, _, err := n.store.MarkChatUnread(ctx, chatID)
+		return err
+	}
+	threshold := evt.Timestamp.UTC()
+	if last := evt.Action.GetMessageRange().GetLastMessageTimestamp(); last > 0 {
+		threshold = historyTimestamp(uint64(last))
+	}
+	_, _, err = n.store.ApplyRead(ctx, chatID, nil, threshold)
+	return err
+}
+
+// handleArchive mirrors a chat (un)archived from another device.
+func (n *normalizer) handleArchive(ctx context.Context, evt *events.Archive) error {
+	if evt == nil || evt.JID.IsEmpty() || evt.Action == nil {
+		return nil
+	}
+	archived := evt.Action.GetArchived()
+	return n.updateChatFlags(ctx, evt.JID, store.ChatSeed{Archived: &archived})
+}
+
+// handleMute mirrors a chat (un)muted from another device.
+func (n *normalizer) handleMute(ctx context.Context, evt *events.Mute) error {
+	if evt == nil || evt.JID.IsEmpty() || evt.Action == nil {
+		return nil
+	}
+	muted := isMuted(evt.Action.GetMuted(), evt.Action.GetMuteEndTimestamp(), time.Now())
+	return n.updateChatFlags(ctx, evt.JID, store.ChatSeed{Muted: &muted})
+}
+
+// isMuted reports whether a mute action is in effect at now. A non-positive
+// end timestamp (milliseconds) means muted until further notice.
+func isMuted(muted bool, endMillis int64, now time.Time) bool {
+	if !muted {
+		return false
+	}
+	return endMillis <= 0 || time.UnixMilli(endMillis).After(now)
+}
+
+func (n *normalizer) updateChatFlags(ctx context.Context, jid types.JID, seed store.ChatSeed) error {
+	if jid.Server == types.BroadcastServer {
+		return nil
+	}
+	candidates, preferred := n.chatCandidates(ctx, jid, types.EmptyJID)
+	nativeJID, aliases, err := n.storeChatResolution(ctx, candidates, preferred)
+	if err != nil {
+		return err
+	}
+	seed.NativeJID = nativeJID
+	seed.Aliases = aliases
+	seed.Kind = ChatKindFor(preferred)
+	_, err = n.store.EnsureChat(ctx, seed)
+	return err
 }
 
 // handleGroupInfo updates the mirrored chat title when group metadata changes.
@@ -226,6 +325,7 @@ func (n *normalizer) handleHistorySync(ctx context.Context, data *waHistorySync.
 		return nil
 	}
 	imported := 0
+	snapshot := carriesUnreadSnapshot(data.GetSyncType())
 	for _, conversation := range data.GetConversations() {
 		chatJID, err := types.ParseJID(conversation.GetID())
 		if err != nil || chatJID.IsEmpty() || chatJID.Server == types.BroadcastServer {
@@ -247,6 +347,7 @@ func (n *normalizer) handleHistorySync(ctx context.Context, data *waHistorySync.
 		if conversation.UnreadCount != nil {
 			unread := int32(conversation.GetUnreadCount()) //nolint:gosec // WhatsApp unread counts are bounded
 			seed.UnreadSet = &unread
+			seed.UnreadSnapshot = snapshot
 		}
 		if conversation.Archived != nil {
 			archived := conversation.GetArchived()
@@ -281,6 +382,17 @@ func (n *normalizer) handleHistorySync(ctx context.Context, data *waHistorySync.
 		"messages", imported,
 	)
 	return nil
+}
+
+// carriesUnreadSnapshot reports whether a history sync type reports the
+// phone's current unread counters, as sent right after pairing.
+func carriesUnreadSnapshot(syncType waHistorySync.HistorySync_HistorySyncType) bool {
+	switch syncType {
+	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_FULL:
+		return true
+	default:
+		return false
+	}
 }
 
 // appendAccountStatus emits an account.status event.

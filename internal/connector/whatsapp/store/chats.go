@@ -27,9 +27,14 @@ type ChatSeed struct {
 	Title     string
 	Archived  *bool
 	Muted     *bool
-	// UnreadSet is applied only when the chat row is created. History sync uses
-	// it because the phone reports the unread counter.
+	// UnreadSet is applied when the chat row is created. History sync uses it
+	// because the phone reports the unread counter. Existing rows keep their
+	// counter unless UnreadSnapshot is set.
 	UnreadSet *int32
+	// UnreadSnapshot marks UnreadSet as an authoritative phone snapshot: it
+	// also overwrites the counter of an existing row, provided the row has not
+	// seen messages newer than LastMessageAt since the snapshot was taken.
+	UnreadSnapshot bool
 	// UnreadDelta adjusts the unread counter for live incoming messages.
 	UnreadDelta int32
 	// LastMessageAt advances last_message_at when later than the stored value.
@@ -76,6 +81,10 @@ func (r chatRow) proto() *connectorv1.Chat {
 }
 
 const chatColumns = `chat_id, native_jid, kind, title, unread, last_message_at, muted, archived`
+
+// qualifiedChatColumns lists chatColumns for statements aliasing the chat
+// table as c.
+const qualifiedChatColumns = `c.chat_id, c.native_jid, c.kind, c.title, c.unread, c.last_message_at, c.muted, c.archived`
 
 func scanChatRow(row pgx.Row) (chatRow, error) {
 	var out chatRow
@@ -186,10 +195,15 @@ func (s *Store) upsertChatTx(ctx context.Context, tx pgx.Tx, seed ChatSeed) (*co
 		}
 	} else {
 		unread = previous.unread + seed.UnreadDelta
+		if seed.UnreadSnapshot && seed.UnreadSet != nil && !seed.LastMessageAt.IsZero() &&
+			(previous.lastMessageAt == nil || !previous.lastMessageAt.After(seed.LastMessageAt)) {
+			unread = *seed.UnreadSet
+		}
 		if unread < 0 {
 			unread = 0
 		}
 	}
+	unreadSynced := !created && seed.UnreadSnapshot && unread != previous.unread
 	var lastMessageAt *time.Time
 	if !created {
 		lastMessageAt = previous.lastMessageAt
@@ -256,8 +270,141 @@ func (s *Store) upsertChatTx(ctx context.Context, tx pgx.Tx, seed ChatSeed) (*co
 		archived:      archived,
 	}
 	changed := created || title != previous.title || row.kind != previous.kind ||
-		muted != previous.muted || archived != previous.archived
+		muted != previous.muted || archived != previous.archived || unreadSynced
 	return row.proto(), changed, nil
+}
+
+// countableIncoming is the SQL predicate, over whatsapp_messages aliased as m,
+// matching the messages that WhatsApp counts as unread: incoming, not deleted,
+// and neither reactions nor system notices.
+const countableIncoming = `m.direction = 'incoming' AND NOT m.deleted AND m.kind NOT IN ('reaction', 'system')`
+
+// ApplyRead lowers the unread counter of a chat after the account read it on
+// another device. The read covers every message up to the newest of nativeIDs
+// known to the mirror, or up to fallback when none is known. The counter
+// becomes the number of countable incoming messages newer than that point and
+// never increases. It emits chat.updated and reports true only when the
+// counter changed; unknown chats are ignored.
+func (s *Store) ApplyRead(ctx context.Context, chatID string, nativeIDs []string, fallback time.Time) (*connectorv1.Chat, bool, error) {
+	if fallback.IsZero() {
+		fallback = time.Now().UTC()
+	}
+	if nativeIDs == nil {
+		nativeIDs = []string{}
+	}
+	return s.updateChatUnread(ctx, "apply read", `
+		WITH threshold AS (
+			SELECT COALESCE((
+				SELECT max(ts) FROM whatsapp_messages
+				WHERE account_id = $1 AND chat_id = $2 AND native_id = ANY($3)
+			), $4::timestamptz) AS ts
+		), remaining AS (
+			SELECT count(*)::integer AS n
+			FROM whatsapp_messages m, threshold t
+			WHERE m.account_id = $1 AND m.chat_id = $2 AND m.ts > t.ts AND `+countableIncoming+`
+		)
+		UPDATE whatsapp_chats c
+		SET unread = r.n, updated_at = now()
+		FROM remaining r
+		WHERE c.account_id = $1 AND c.chat_id = $2 AND c.unread > r.n
+		RETURNING `+qualifiedChatColumns,
+		s.accountID, chatID, nativeIDs, fallback.UTC())
+}
+
+// MarkChatUnread mirrors "mark as unread" from another device. WhatsApp keeps
+// no count for it, so a read chat gets an unread counter of one.
+func (s *Store) MarkChatUnread(ctx context.Context, chatID string) (*connectorv1.Chat, bool, error) {
+	return s.updateChatUnread(ctx, "mark chat unread", `
+		UPDATE whatsapp_chats c SET unread = 1, updated_at = now()
+		WHERE c.account_id = $1 AND c.chat_id = $2 AND c.unread = 0
+		RETURNING `+qualifiedChatColumns, s.accountID, chatID)
+}
+
+// updateChatUnread runs one UPDATE ... RETURNING statement on a chat row and
+// emits chat.updated when a row changed.
+func (s *Store) updateChatUnread(ctx context.Context, action, query string, args ...any) (*connectorv1.Chat, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: begin: %w", action, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	row, err := scanChatRow(tx.QueryRow(ctx, query, args...))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: %w", action, err)
+	}
+	row.accountID = s.accountID
+	chat := row.proto()
+	if err := s.outbox.AppendWith(ctx, tx, chatUpdatedEvent(chat)); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, false, fmt.Errorf("%s: commit: %w", action, err)
+	}
+	return chat, true, nil
+}
+
+// ReconcileUnreadFromReplies lowers stale unread counters using the mirror
+// itself: replying in a chat implies having read it, so only the countable
+// incoming messages after the latest outgoing message can still be unread.
+// It emits chat.updated for every changed chat and returns how many changed.
+func (s *Store) ReconcileUnreadFromReplies(ctx context.Context) (int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("reconcile unread: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		WITH last_reply AS (
+			SELECT chat_id, max(ts) AS ts
+			FROM whatsapp_messages
+			WHERE account_id = $1 AND direction = 'outgoing'
+			GROUP BY chat_id
+		), remaining AS (
+			SELECT c.chat_id, (
+				SELECT count(*)::integer FROM whatsapp_messages m
+				WHERE m.account_id = c.account_id AND m.chat_id = c.chat_id
+				  AND m.ts > l.ts AND `+countableIncoming+`
+			) AS n
+			FROM whatsapp_chats c
+			JOIN last_reply l ON l.chat_id = c.chat_id
+			WHERE c.account_id = $1 AND c.unread > 0
+		)
+		UPDATE whatsapp_chats c
+		SET unread = r.n, updated_at = now()
+		FROM remaining r
+		WHERE c.account_id = $1 AND c.chat_id = r.chat_id AND c.unread > r.n
+		RETURNING `+qualifiedChatColumns, s.accountID)
+	if err != nil {
+		return 0, fmt.Errorf("reconcile unread: %w", err)
+	}
+	var changed []*connectorv1.Chat
+	for rows.Next() {
+		row, err := scanChatRow(rows)
+		if err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("reconcile unread: scan: %w", err)
+		}
+		row.accountID = s.accountID
+		changed = append(changed, row.proto())
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("reconcile unread: %w", err)
+	}
+	for _, chat := range changed {
+		if err := s.outbox.AppendWith(ctx, tx, chatUpdatedEvent(chat)); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("reconcile unread: commit: %w", err)
+	}
+	return len(changed), nil
 }
 
 // ListChats returns one page of chats, newest activity first.
