@@ -282,3 +282,56 @@ func TestDirectChatTitleUsesDisplayName(t *testing.T) {
 		t.Fatalf("carol title = %q", got)
 	}
 }
+
+func TestUnreadOnlySelfReceiptsWithoutSenderFlag(t *testing.T) {
+	st, n := setupReadSync(t)
+	ctx := context.Background()
+	alice := testJID(t, "393331234567@s.whatsapp.net")
+	for i, kind := range []types.ReceiptType{types.ReceiptTypeReadSelf, types.ReceiptTypePlayedSelf} {
+		id := []string{"M1", "M2"}[i]
+		at := readBase.Add(time.Duration(i) * time.Minute)
+		if err := n.handleMessage(ctx, liveMessage(t, alice, alice, id, at, false, textMessage("hello"))); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.handleReceipt(ctx, &events.Receipt{
+			MessageSource: types.MessageSource{Chat: alice},
+			MessageIDs:    []types.MessageID{id}, Timestamp: at, Type: kind,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		chats, _, err := st.ListChats(ctx, wastore.ListChatsOptions{UnreadOnly: true})
+		if err != nil || len(chats) != 0 {
+			t.Errorf("%s: unread chats = %v, err = %v", kind, chats, err)
+		}
+	}
+}
+
+func TestUnreadOnlyHistoryLastMsgTimestamp(t *testing.T) {
+	st, n := setupReadSync(t)
+	ctx := context.Background()
+	n.setWebParser(func(types.JID, *waWeb.WebMessageInfo) (*events.Message, error) { return nil, nil })
+	alice := testJID(t, "393331234567@s.whatsapp.net")
+	if err := n.handleMessage(ctx, liveMessage(t, alice, alice, "M1", readBase, false, textMessage("hello"))); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(kind waHistorySync.HistorySync_HistorySyncType, at uint64, marked bool, want int) {
+		t.Helper()
+		conv := &waHistorySync.Conversation{
+			ID: proto.String(alice.String()), LastMsgTimestamp: proto.Uint64(at),
+			UnreadCount: proto.Uint32(0), MarkedAsUnread: proto.Bool(marked),
+		}
+		if err := n.handleHistorySync(ctx, &waHistorySync.HistorySync{SyncType: kind.Enum(), Conversations: []*waHistorySync.Conversation{conv}}); err != nil {
+			t.Fatal(err)
+		}
+		chats, _, err := st.ListChats(ctx, wastore.ListChatsOptions{UnreadOnly: true})
+		if err != nil || len(chats) != want {
+			t.Errorf("%s: unread chats = %v, err = %v, want %d", kind, chats, err, want)
+		}
+	}
+	ts := uint64(readBase.Unix()) //nolint:gosec // fixed positive test date
+	apply(waHistorySync.HistorySync_ON_DEMAND, ts, false, 1)
+	apply(waHistorySync.HistorySync_RECENT, ts-1, false, 1)
+	apply(waHistorySync.HistorySync_RECENT, ts, false, 0)
+	apply(waHistorySync.HistorySync_FULL, ts*1000, true, 1)
+	apply(waHistorySync.HistorySync_FULL, ts*1000, false, 0)
+}
