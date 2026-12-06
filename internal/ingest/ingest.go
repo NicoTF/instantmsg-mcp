@@ -161,9 +161,9 @@ func (i *Ingester) heartbeat(ctx context.Context, conn *pgxpool.Conn, cancel con
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
 			err := conn.Ping(pingCtx)
-			cancel()
+			pingCancel()
 			if err != nil && ctx.Err() == nil {
 				i.logger.Warn("ingester lock connection lost; releasing lock", "error", err)
 				cancel()

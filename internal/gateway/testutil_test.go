@@ -41,17 +41,6 @@ func (v staticVerifier) Verify(_ context.Context, raw string) (*auth.TokenInfo, 
 	return v.info, nil
 }
 
-func mediaReadVerifier() staticVerifier {
-	return staticVerifier{
-		token: testToken,
-		info: &auth.TokenInfo{
-			Scopes:     []string{auth.ScopeRead, auth.ScopeMedia},
-			Expiration: time.Now().Add(time.Hour),
-			UserID:     "test-token-id",
-		},
-	}
-}
-
 func readVerifier() staticVerifier {
 	return staticVerifier{
 		token: testToken,

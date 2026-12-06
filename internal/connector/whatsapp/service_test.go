@@ -510,11 +510,22 @@ func TestMarkRead(t *testing.T) {
 	}
 }
 
-func TestDownloadMediaUnsupported(t *testing.T) {
-	_, _, service := setupService(t)
-	err := service.DownloadMedia(&connectorv1.DownloadMediaRequest{}, &fakeMediaStream{})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("DownloadMedia error = %v", err)
+func TestDownloadMediaRequiresMediaRef(t *testing.T) {
+	// DownloadMedia validates the media ref before touching the store, so this
+	// contract test intentionally avoids the Postgres-backed setup.
+	service := whatsapp.NewService(serviceAccount, nil, &fakePlatform{}, logSink())
+	cases := map[string]*connectorv1.DownloadMediaRequest{
+		"nil request":     nil,
+		"empty request":   {},
+		"empty media ref": {MediaRef: &connectorv1.MediaRef{}},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := service.DownloadMedia(req, &fakeMediaStream{})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("DownloadMedia error = %v, want InvalidArgument", err)
+			}
+		})
 	}
 }
 

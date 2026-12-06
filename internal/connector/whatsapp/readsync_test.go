@@ -12,6 +12,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -216,5 +217,68 @@ func TestReadSyncFromOtherDevices(t *testing.T) {
 	chat, _, err := st.GetChat(ctx, chatID)
 	if err != nil || !chat.GetArchived() || !chat.GetMuted() {
 		t.Fatalf("chat flags = %+v, %v", chat, err)
+	}
+}
+
+type fakeContacts map[types.JID]types.ContactInfo
+
+func (f fakeContacts) GetContact(_ context.Context, user types.JID) (types.ContactInfo, error) {
+	return f[user], nil
+}
+
+func readTitle(t *testing.T, st *wastore.Store, chatID string) string {
+	t.Helper()
+	chat, _, err := st.GetChat(context.Background(), chatID)
+	if err != nil {
+		t.Fatalf("GetChat: %v", err)
+	}
+	return chat.GetTitle()
+}
+
+func TestDirectChatTitleUsesDisplayName(t *testing.T) {
+	st, n := setupReadSync(t)
+	ctx := context.Background()
+	alice := testJID(t, "393331234567@s.whatsapp.net")
+	bob := testJID(t, "393337654321@s.whatsapp.net")
+	carol := testJID(t, "393339999999@s.whatsapp.net")
+	me := testJID(t, "393330000000@s.whatsapp.net")
+	n.setContacts(fakeContacts{bob: {Found: true, FullName: "Bob Saved"}})
+	n.setWebParser(func(types.JID, *waWeb.WebMessageInfo) (*events.Message, error) { return nil, nil })
+
+	if err := n.handleHistorySync(ctx, &waHistorySync.HistorySync{
+		SyncType: waHistorySync.HistorySync_INITIAL_BOOTSTRAP.Enum(),
+		Conversations: []*waHistorySync.Conversation{
+			{ID: proto.String(alice.String()), DisplayName: proto.String("Alice Display")},
+			{ID: proto.String(bob.String()), DisplayName: proto.String("Bob Display")},
+		},
+	}); err != nil {
+		t.Fatalf("handleHistorySync: %v", err)
+	}
+	aliceID := wastore.ChatID(readAccount, alice.String())
+	if got := readTitle(t, st, aliceID); got != "Alice Display" {
+		t.Fatalf("alice title = %q, want conversation display name", got)
+	}
+	if got := readTitle(t, st, wastore.ChatID(readAccount, bob.String())); got != "Bob Saved" {
+		t.Fatalf("bob title = %q, want contact display name", got)
+	}
+
+	// An outgoing message carries the account's own push name.
+	outgoing := liveMessage(t, alice, me, "O1", readBase, true, textMessage("hi"))
+	outgoing.Info.PushName = "Me"
+	if err := n.handleMessage(ctx, outgoing); err != nil {
+		t.Fatalf("handleMessage outgoing: %v", err)
+	}
+	if got := readTitle(t, st, aliceID); got != "Alice Display" {
+		t.Fatalf("alice title after outgoing = %q", got)
+	}
+
+	// An incoming message from an unknown contact uses the sender push name.
+	incoming := liveMessage(t, carol, carol, "I1", readBase, false, textMessage("hi"))
+	incoming.Info.PushName = "Carol Push"
+	if err := n.handleMessage(ctx, incoming); err != nil {
+		t.Fatalf("handleMessage incoming: %v", err)
+	}
+	if got := readTitle(t, st, wastore.ChatID(readAccount, carol.String())); got != "Carol Push" {
+		t.Fatalf("carol title = %q", got)
 	}
 }

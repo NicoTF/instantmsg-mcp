@@ -1,8 +1,11 @@
 package whatsapp
 
 import (
+	"errors"
 	"testing"
 
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
@@ -59,5 +62,29 @@ func TestPhoneFor(t *testing.T) {
 	}
 	if got := phoneFor(types.NewJID("abc", types.DefaultUserServer)); got != "" {
 		t.Fatalf("phoneFor(non-numeric) = %q", got)
+	}
+}
+
+func TestDownloadableMedia(t *testing.T) {
+	cases := map[string]*waE2E.Message{
+		"image":    {ImageMessage: &waE2E.ImageMessage{}},
+		"video":    {VideoMessage: &waE2E.VideoMessage{}},
+		"audio":    {AudioMessage: &waE2E.AudioMessage{}},
+		"document": {DocumentMessage: &waE2E.DocumentMessage{}},
+		"sticker":  {StickerMessage: &waE2E.StickerMessage{}},
+	}
+	for name, message := range cases {
+		t.Run(name, func(t *testing.T) {
+			attachment, err := downloadableMedia(message)
+			if err != nil || attachment == nil {
+				t.Fatalf("downloadableMedia(%s) = %v, %v", name, attachment, err)
+			}
+		})
+	}
+	if _, err := downloadableMedia(nil); !errors.Is(err, whatsmeow.ErrNothingDownloadableFound) {
+		t.Fatalf("nil message error = %v", err)
+	}
+	if _, err := downloadableMedia(&waE2E.Message{}); !errors.Is(err, whatsmeow.ErrNothingDownloadableFound) {
+		t.Fatalf("empty message error = %v", err)
 	}
 }

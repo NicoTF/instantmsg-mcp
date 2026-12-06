@@ -371,12 +371,37 @@ func (r *Runtime) ContactInfo(ctx context.Context, jid types.JID) (types.Contact
 	return r.contacts.GetContact(ctx, jid)
 }
 
+// downloadableMedia returns the first downloadable attachment in message.
+func downloadableMedia(message *waE2E.Message) (whatsmeow.DownloadableMessage, error) {
+	if message == nil {
+		return nil, whatsmeow.ErrNothingDownloadableFound
+	}
+	switch {
+	case message.ImageMessage != nil:
+		return message.ImageMessage, nil
+	case message.VideoMessage != nil:
+		return message.VideoMessage, nil
+	case message.AudioMessage != nil:
+		return message.AudioMessage, nil
+	case message.DocumentMessage != nil:
+		return message.DocumentMessage, nil
+	case message.StickerMessage != nil:
+		return message.StickerMessage, nil
+	default:
+		return nil, whatsmeow.ErrNothingDownloadableFound
+	}
+}
+
 // DownloadAny downloads and decrypts the media of a stored message.
 func (r *Runtime) DownloadAny(ctx context.Context, message *waE2E.Message) ([]byte, error) {
 	if r.client == nil {
 		return nil, errors.New("whatsapp client is not initialized")
 	}
-	return r.client.DownloadAny(ctx, message)
+	attachment, err := downloadableMedia(message)
+	if err != nil {
+		return nil, err
+	}
+	return r.client.Download(ctx, attachment)
 }
 
 // Upload encrypts and uploads media to the WhatsApp servers.
