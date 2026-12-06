@@ -123,7 +123,9 @@ func TestSearchMessages(t *testing.T) {
 		wantIDs []string
 	}{
 		{name: "simple english", query: store.MessageQuery{Query: "quick fox", Language: "simple"}, wantIDs: []string{chatID() + "#m2"}},
-		{name: "italian stemming", query: store.MessageQuery{Query: "progetti", Language: "italian"}, wantIDs: []string{chatID() + "#m3"}},
+		// m1 and m3 both contain the singular "progetto"; the Italian stemmer
+		// maps the plural query "progetti" to the same stem, so both match.
+		{name: "italian stemming", query: store.MessageQuery{Query: "progetti", Language: "italian"}, wantIDs: []string{chatID() + "#m3", chatID() + "#m1"}},
 		{name: "auto", query: store.MessageQuery{Query: "progetto", Language: "auto"}, wantIDs: []string{chatID() + "#m3", chatID() + "#m1"}},
 		{name: "sender filter", query: store.MessageQuery{Query: "progetto", SenderID: "nobody"}, wantIDs: nil},
 		{name: "time filter", query: store.MessageQuery{Query: "progetto", After: ptrTime(testBaseTime.Add(90 * time.Second))}, wantIDs: []string{chatID() + "#m3"}},
