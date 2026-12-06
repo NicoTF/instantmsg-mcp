@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	connectorv1 "github.com/NicoTF/instantmsg-mcp/gen/connector/v1"
@@ -16,6 +17,7 @@ import (
 	wastore "github.com/NicoTF/instantmsg-mcp/internal/connector/whatsapp/store"
 	"github.com/NicoTF/instantmsg-mcp/internal/db"
 	"github.com/NicoTF/instantmsg-mcp/internal/dbtest"
+	gatewaystore "github.com/NicoTF/instantmsg-mcp/internal/store"
 )
 
 const (
@@ -492,7 +494,7 @@ func TestUnreadSnapshot(t *testing.T) {
 	}
 }
 
-func TestReconcileUnreadFromReplies(t *testing.T) {
+func TestReconcileUnread(t *testing.T) {
 	pool, st := setup(t)
 	ctx := context.Background()
 	chatID := testAccount + ":" + aliceJID
@@ -519,9 +521,9 @@ func TestReconcileUnreadFromReplies(t *testing.T) {
 		t.Fatalf("unread before reconcile = %d, want 3", got)
 	}
 	updates := countEvents(t, pool, "chat.updated")
-	changed, err := st.ReconcileUnreadFromReplies(ctx)
+	changed, err := st.ReconcileUnread(ctx)
 	if err != nil || changed != 1 {
-		t.Fatalf("ReconcileUnreadFromReplies = %d, %v", changed, err)
+		t.Fatalf("ReconcileUnread = %d, %v", changed, err)
 	}
 	if got := unreadOf(t, st, chatID); got != 2 {
 		t.Fatalf("unread after reconcile = %d, want 2", got)
@@ -532,7 +534,7 @@ func TestReconcileUnreadFromReplies(t *testing.T) {
 	if got := countEvents(t, pool, "chat.updated"); got != updates+1 {
 		t.Fatalf("chat.updated events = %d, want %d", got, updates+1)
 	}
-	if changed, err := st.ReconcileUnreadFromReplies(ctx); err != nil || changed != 0 {
+	if changed, err := st.ReconcileUnread(ctx); err != nil || changed != 0 {
 		t.Fatalf("second reconcile = %d, %v", changed, err)
 	}
 }
@@ -576,4 +578,71 @@ func TestEnsureSchemaAndAccountLock(t *testing.T) {
 	if err := second.Close(ctx); err != nil {
 		t.Fatalf("release second lock: %v", err)
 	}
+}
+
+func TestReconcileRetainedDirectRead(t *testing.T) {
+	pool, st := setup(t)
+	ctx := context.Background()
+	chatID := wastore.ChatID(testAccount, aliceJID)
+	ingestIncoming(t, st, "M1", baseTime, connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	ingestIncoming(t, st, "M2", baseTime.Add(time.Minute), connectorv1.MessageKind_MESSAGE_KIND_TEXT)
+	gateway := gatewaystore.New(pool)
+	apply := func(event *connectorv1.Event) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := gateway.ApplyEvent(ctx, tx, testAccount, event)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt := func(chat, id string, kind connectorv1.ReceiptType) {
+		t.Helper()
+		apply(&connectorv1.Event{
+			Type: connectorv1.EventType_EVENT_TYPE_RECEIPT,
+			Payload: &connectorv1.Event_Receipt{Receipt: &connectorv1.Receipt{
+				ChatId: chat, MessageIds: []string{wastore.MessageID(chat, id)}, Type: kind,
+			}},
+		})
+	}
+	check := func(want int32, changes int) {
+		t.Helper()
+		got, err := st.ReconcileUnread(ctx)
+		if err != nil || got != changes {
+			t.Fatalf("changed %d, want %d: %v", got, changes, err)
+		}
+		if unread := unreadOf(t, st, chatID); unread != want {
+			t.Fatalf("unread = %d, want %d", unread, want)
+		}
+	}
+	group := messageRecord(groupJID, "G1", baseTime)
+	group.Chat.Kind = connectorv1.ChatKind_CHAT_KIND_GROUP
+	group.Chat.UnreadDelta = 1
+	if _, err := st.IngestMessage(ctx, group); err != nil {
+		t.Fatal(err)
+	}
+	groupID := wastore.ChatID(testAccount, groupJID)
+	const read = connectorv1.ReceiptType_RECEIPT_TYPE_READ
+	receipt(groupID, "G1", read)
+	receipt(chatID, "M2", connectorv1.ReceiptType_RECEIPT_TYPE_DELIVERED)
+	receipt(chatID, "missing", read)
+	check(2, 0)
+	receipt(chatID, "M1", read)
+	check(1, 1)
+	check(1, 0)
+	receipt(chatID, "M2", read)
+	check(0, 1)
+	chats, _, err := st.ListChats(ctx, wastore.ListChatsOptions{UnreadOnly: true})
+	if err != nil || len(chats) != 1 || chats[0].GetId() != groupID {
+		t.Fatalf("expected only the group to remain unread, got %v, %v", chats, err)
+	}
+	chat, _, err := st.MarkChatUnread(ctx, chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(&connectorv1.Event{
+		Type:    connectorv1.EventType_EVENT_TYPE_CHAT_UPDATED,
+		Payload: &connectorv1.Event_ChatUpdated{ChatUpdated: &connectorv1.ChatUpdate{Chat: chat}},
+	})
+	check(1, 0)
 }

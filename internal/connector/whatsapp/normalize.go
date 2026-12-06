@@ -184,8 +184,11 @@ func (n *normalizer) handleReceipt(ctx context.Context, evt *events.Receipt) err
 	default:
 		return nil
 	}
+	// Self receipt types identify a linked device even when the envelope
+	// lacks the sender flag (for example a grouped receipt).
+	own := evt.IsFromMe || evt.Type == types.ReceiptTypeReadSelf || evt.Type == types.ReceiptTypePlayedSelf
 	alt := types.EmptyJID
-	if evt.IsFromMe {
+	if own {
 		alt = evt.RecipientAlt
 	}
 	nativeJID, _, err := n.resolveChat(ctx, evt.Chat, alt)
@@ -216,7 +219,7 @@ func (n *normalizer) handleReceipt(ctx context.Context, evt *events.Receipt) err
 	}); err != nil {
 		return err
 	}
-	if !evt.IsFromMe || receiptType != connectorv1.ReceiptType_RECEIPT_TYPE_READ {
+	if !own || receiptType != connectorv1.ReceiptType_RECEIPT_TYPE_READ {
 		return nil
 	}
 	chat, changed, err := n.store.ApplyRead(ctx, chatID, nativeIDs, timestamp)
@@ -355,8 +358,11 @@ func (n *normalizer) handleHistorySync(ctx context.Context, data *waHistorySync.
 			seed.Title = n.contactName(ctx, preferred,
 				firstNonEmpty(conversation.GetDisplayName(), conversation.GetName()))
 		}
-		if conversation.UnreadCount != nil {
+		if conversation.UnreadCount != nil || conversation.GetMarkedAsUnread() {
 			unread := int32(conversation.GetUnreadCount()) //nolint:gosec // WhatsApp unread counts are bounded
+			if conversation.GetMarkedAsUnread() && unread == 0 {
+				unread = 1
+			}
 			seed.UnreadSet = &unread
 			seed.UnreadSnapshot = snapshot
 		}
@@ -364,8 +370,9 @@ func (n *normalizer) handleHistorySync(ctx context.Context, data *waHistorySync.
 			archived := conversation.GetArchived()
 			seed.Archived = &archived
 		}
-		if timestamp := historyTimestamp(conversation.GetConversationTimestamp()); !timestamp.IsZero() {
-			seed.LastMessageAt = timestamp
+		seed.LastMessageAt = historyTimestamp(conversation.GetConversationTimestamp())
+		if seed.LastMessageAt.IsZero() {
+			seed.LastMessageAt = historyTimestamp(conversation.GetLastMsgTimestamp())
 		}
 		if _, err := n.store.EnsureChat(ctx, seed); err != nil {
 			n.logger.Warn("whatsapp history chat upsert failed", "error", err)

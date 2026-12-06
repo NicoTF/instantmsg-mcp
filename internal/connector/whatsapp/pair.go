@@ -116,7 +116,13 @@ func Pair(ctx context.Context, cfg Config, st *wastore.Store, opts PairOptions, 
 		case *events.Message:
 			_ = normalizer.handleMessage(ctx, event)
 		case *events.Receipt:
-			_ = normalizer.handleReceipt(ctx, event)
+			if err := normalizer.handleReceipt(ctx, event); err != nil {
+				logger.Warn("whatsapp pairing receipt failed", "error", err)
+			}
+		case *events.MarkChatAsRead:
+			if err := normalizer.handleMarkChatAsRead(ctx, event); err != nil {
+				logger.Warn("whatsapp pairing read sync failed", "error", err)
+			}
 		case *events.GroupInfo:
 			_ = normalizer.handleGroupInfo(ctx, event)
 		case *events.JoinedGroup:

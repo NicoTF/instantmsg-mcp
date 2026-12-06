@@ -168,7 +168,7 @@ func (s *Store) upsertChatTx(ctx context.Context, tx pgx.Tx, seed ChatSeed) (*co
 
 	previous, err := scanChatRow(tx.QueryRow(ctx, `
 		SELECT `+chatColumns+` FROM whatsapp_chats
-		WHERE account_id = $1 AND chat_id = $2`, s.accountID, chatID))
+		WHERE account_id = $1 AND chat_id = $2 FOR UPDATE`, s.accountID, chatID))
 	created := errors.Is(err, pgx.ErrNoRows)
 	if err != nil && !created {
 		return nil, false, fmt.Errorf("upsert chat: read existing: %w", err)
@@ -347,11 +347,11 @@ func (s *Store) updateChatUnread(ctx context.Context, action, query string, args
 	return chat, true, nil
 }
 
-// ReconcileUnreadFromReplies lowers stale unread counters using the mirror
-// itself: replying in a chat implies having read it, so only the countable
-// incoming messages after the latest outgoing message can still be unread.
+// ReconcileUnread lowers stale counters using replies and retained read events.
+// A read for a known incoming direct message identifies our own read. Group
+// receipts are ambiguous and a later chat update may be a manual unread mark.
 // It emits chat.updated for every changed chat and returns how many changed.
-func (s *Store) ReconcileUnreadFromReplies(ctx context.Context) (int, error) {
+func (s *Store) ReconcileUnread(ctx context.Context) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("reconcile unread: begin: %w", err)
@@ -359,11 +359,30 @@ func (s *Store) ReconcileUnreadFromReplies(ctx context.Context) (int, error) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	rows, err := tx.Query(ctx, `
-		WITH last_reply AS (
-			SELECT chat_id, max(ts) AS ts
-			FROM whatsapp_messages
+		WITH last_update AS (
+			SELECT payload #>> '{chat_updated,chat,id}' AS chat_id, max(seq) AS seq
+			FROM events
+			WHERE account_id = $1 AND type = 'chat.updated'
+			GROUP BY 1
+		), reads AS (
+			SELECT m.chat_id, m.ts
+			FROM events e
+			JOIN whatsapp_chats c ON c.account_id = e.account_id
+			  AND c.chat_id = e.payload #>> '{receipt,chat_id}'
+			  AND c.kind = 'direct' AND c.unread > 0
+			LEFT JOIN last_update u ON u.chat_id = c.chat_id
+			CROSS JOIN LATERAL jsonb_array_elements_text(e.payload #> '{receipt,message_ids}') AS ids(id)
+			JOIN whatsapp_messages m ON m.account_id = c.account_id
+			  AND m.chat_id = c.chat_id AND m.message_id = ids.id
+			WHERE e.account_id = $1 AND e.type = 'receipt'
+			  AND e.payload #>> '{receipt,type}' = 'RECEIPT_TYPE_READ'
+			  AND (u.seq IS NULL OR e.seq > u.seq)
+			  AND `+countableIncoming+`
+			UNION ALL
+			SELECT chat_id, ts FROM whatsapp_messages
 			WHERE account_id = $1 AND direction = 'outgoing'
-			GROUP BY chat_id
+		), last_read AS (
+			SELECT chat_id, max(ts) AS ts FROM reads GROUP BY chat_id
 		), remaining AS (
 			SELECT c.chat_id, (
 				SELECT count(*)::integer FROM whatsapp_messages m
@@ -371,7 +390,7 @@ func (s *Store) ReconcileUnreadFromReplies(ctx context.Context) (int, error) {
 				  AND m.ts > l.ts AND `+countableIncoming+`
 			) AS n
 			FROM whatsapp_chats c
-			JOIN last_reply l ON l.chat_id = c.chat_id
+			JOIN last_read l ON l.chat_id = c.chat_id
 			WHERE c.account_id = $1 AND c.unread > 0
 		)
 		UPDATE whatsapp_chats c

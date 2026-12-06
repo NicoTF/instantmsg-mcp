@@ -229,11 +229,17 @@ dispositivi dell'account:
   imposta il contatore riportato dal telefono anche sulle chat già note, purché
   non siano arrivati messaggi più recenti dello snapshot.
 
-All'avvio il connettore riallinea i contatori rimasti indietro: in una chat in
-cui hai risposto restano non letti solo i messaggi successivi all'ultima
-risposta. Le ricevute già consumate senza aggiornare il mirror (versioni
-precedenti del connettore) non sono recuperabili: per contatori esatti rifai il
-pairing (`pair --force`), altrimenti azzera le singole chat con `mark_read`.
+All'avvio il connettore usa le risposte inviate e, nelle chat dirette, anche
+le ricevute di lettura conservate dal gateway per messaggi in ingresso noti.
+Una ricevuta precedente a un aggiornamento della chat viene ignorata per
+rispettare eventuali marcature manuali. I messaggi successivi alla soglia di
+lettura restano da leggere. Nei gruppi le ricevute storiche non distinguono
+chi ha letto il messaggio e vengono escluse dal recupero.
+
+Se mancano sia le ricevute utilizzabili sia le risposte, il riavvio da solo
+non può ricostruire lo stato del telefono. Un nuovo pairing (`pair --force`)
+può aggiornare le chat incluse nello storico. `mark_read` invia ricevute di
+lettura e va usato solo se si intende davvero segnare la chat come letta.
 
 Limiti e confini di M3:
 

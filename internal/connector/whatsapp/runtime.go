@@ -148,13 +148,13 @@ func (r *Runtime) Start(ctx context.Context) error {
 func (r *Runtime) reconcileUnread(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, unreadReconcileTimeout)
 	defer cancel()
-	changed, err := r.store.ReconcileUnreadFromReplies(ctx)
+	changed, err := r.store.ReconcileUnread(ctx)
 	if err != nil {
 		r.logger.Warn("whatsapp unread reconciliation failed", "account_id", r.cfg.AccountID, "error", err)
 		return
 	}
 	if changed > 0 {
-		r.logger.Info("whatsapp unread counters reconciled from replies",
+		r.logger.Info("whatsapp unread counters reconciled from replies and read receipts",
 			"account_id", r.cfg.AccountID, "chats", changed)
 	}
 }
