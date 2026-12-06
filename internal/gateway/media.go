@@ -120,8 +120,10 @@ func (t *tools) getMedia(ctx context.Context, req *mcp.CallToolRequest, in getMe
 			mimeHint = parsed
 		}
 	}
+	maxInline := t.mediaConfig.InlineMaxBytes
 	inlineEligible := (mimeHint == "" || isInlineImage(mimeHint)) &&
-		(in.SizeBytes == 0 || int64(in.SizeBytes) <= t.mediaConfig.InlineMaxBytes)
+		(in.SizeBytes == 0 ||
+			(maxInline > 0 && in.SizeBytes <= uint64(maxInline))) //nolint:gosec // limit checked positive
 
 	view := &getMediaView{
 		MediaID:   mediaID,

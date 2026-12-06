@@ -58,13 +58,17 @@ func setup(t *testing.T) (*pgxpool.Pool, *wastore.Store) {
 	return pool, st
 }
 
-func chatSeed(nativeJID string, kind connectorv1.ChatKind, title string) wastore.ChatSeed {
-	return wastore.ChatSeed{NativeJID: nativeJID, Kind: kind, Title: title}
+func chatSeed(nativeJID, title string) wastore.ChatSeed {
+	return wastore.ChatSeed{
+		NativeJID: nativeJID,
+		Kind:      connectorv1.ChatKind_CHAT_KIND_DIRECT,
+		Title:     title,
+	}
 }
 
 func messageRecord(nativeJID, nativeID string, timestamp time.Time) wastore.MessageRecord {
 	return wastore.MessageRecord{
-		Chat:      chatSeed(nativeJID, connectorv1.ChatKind_CHAT_KIND_DIRECT, "Alice"),
+		Chat:      chatSeed(nativeJID, "Alice"),
 		NativeID:  nativeID,
 		SenderID:  testAccount + ":" + nativeJID,
 		Timestamp: timestamp,
@@ -234,7 +238,7 @@ func TestIngestEditAndDeletion(t *testing.T) {
 		t.Fatalf("edited messages = %+v, %v", messages, err)
 	}
 
-	if err := st.IngestDeletion(ctx, chatSeed(aliceJID, connectorv1.ChatKind_CHAT_KIND_DIRECT, ""), "M1"); err != nil {
+	if err := st.IngestDeletion(ctx, chatSeed(aliceJID, ""), "M1"); err != nil {
 		t.Fatalf("IngestDeletion: %v", err)
 	}
 	messages, _, err = st.ListMessages(ctx, wastore.ListMessagesOptions{ChatID: chatID})
@@ -252,7 +256,7 @@ func TestAliasesPreventChatSplit(t *testing.T) {
 
 	lidNative := aliceLID
 	if _, err := st.IngestMessage(ctx, wastore.MessageRecord{
-		Chat:      chatSeed(lidNative, connectorv1.ChatKind_CHAT_KIND_DIRECT, "Alice LID"),
+		Chat:      chatSeed(lidNative, "Alice LID"),
 		NativeID:  "M1",
 		Timestamp: baseTime,
 		Direction: connectorv1.Direction_DIRECTION_INCOMING,
@@ -421,7 +425,7 @@ func TestMarkChatUnread(t *testing.T) {
 	_, st := setup(t)
 	ctx := context.Background()
 	chatID := testAccount + ":" + aliceJID
-	if _, err := st.EnsureChat(ctx, chatSeed(aliceJID, connectorv1.ChatKind_CHAT_KIND_DIRECT, "Alice")); err != nil {
+	if _, err := st.EnsureChat(ctx, chatSeed(aliceJID, "Alice")); err != nil {
 		t.Fatalf("EnsureChat: %v", err)
 	}
 	if _, changed, err := st.MarkChatUnread(ctx, chatID); err != nil || !changed {

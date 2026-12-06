@@ -234,7 +234,10 @@ func TestStreamEventsAndAck(t *testing.T) {
 	}
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("StreamEvents: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("StreamEvents did not stop")
 	}

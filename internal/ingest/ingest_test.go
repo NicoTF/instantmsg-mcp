@@ -144,7 +144,10 @@ func TestIngesterConsumesFixtures(t *testing.T) {
 
 	cancel()
 	select {
-	case <-runErr:
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("ingester run: %v", err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("ingester did not stop")
 	}

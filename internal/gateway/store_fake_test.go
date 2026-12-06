@@ -77,7 +77,7 @@ func (f *fakeMessageStore) ListEvents(_ context.Context, query store.EventQuery)
 	return events, nil
 }
 
-func (f *fakeMessageStore) LatestEventSeq(_ context.Context, accountID string) (uint64, error) {
+func (f *fakeMessageStore) LatestEventSeq(_ context.Context, _ string) (uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.latest, nil

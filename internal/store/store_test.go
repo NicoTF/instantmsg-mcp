@@ -56,7 +56,7 @@ func messageEvent(nativeID, text string, at time.Time) *connectorv1.Event {
 	chat := chatID()
 	messageID := chat + "#" + nativeID
 	return &connectorv1.Event{
-		Seq:       uint64(at.Unix()),
+		Seq:       uint64(at.Unix()), //nolint:gosec // test fixtures use post-1970 timestamps
 		Type:      connectorv1.EventType_EVENT_TYPE_MESSAGE_NEW,
 		CreatedAt: timestamppb.New(at),
 		Payload: &connectorv1.Event_MessageNew{MessageNew: &connectorv1.Message{
@@ -234,7 +234,7 @@ func TestEventIdempotencyAndListing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LatestEventSeq: %v", err)
 	}
-	if latest != uint64(first.Seq) {
+	if latest != uint64(first.Seq) { //nolint:gosec // ApplyResult sequences are positive
 		t.Fatalf("latest = %d, want %d", latest, first.Seq)
 	}
 	events, err := st.ListEvents(ctx, store.EventQuery{AfterSeq: 0, Limit: 10})
