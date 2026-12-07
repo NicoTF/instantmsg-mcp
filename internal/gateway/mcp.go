@@ -72,6 +72,15 @@ func newMCPServer(logger *slog.Logger, tools *tools, notifier *Notifier) *mcp.Se
 	}, tools.getMessages)
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name:         "get_unread",
+		Title:        "Get unread",
+		Description:  "Return unread messages for one account grouped by chat. Chats are ordered by newest activity, messages oldest first. Reactions, system notices and deleted messages are skipped. Group chats include the sender display name resolved from participants. Up to 100 unread chats and 100 messages per chat. Read-only.",
+		Annotations:  readOnlyAnnotations("Get unread"),
+		InputSchema:  inputSchema[getUnreadInput](),
+		OutputSchema: outputSchema[getUnreadOutput](),
+	}, tools.getUnread)
+
+	mcp.AddTool(server, &mcp.Tool{
 		Name:         "send_message",
 		Title:        "Send message",
 		Description:  "Send a text message to a chat. The gateway policy is enforced server-side: sending is denied unless a policy rule allows it, some chats require human confirmation (MRTR), and quiet hours and volume limits apply. The connector's send allowlist is a second restriction. Use idempotency_key to make retries safe. This tool writes data.",

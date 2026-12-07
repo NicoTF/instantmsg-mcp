@@ -26,6 +26,7 @@ func TestMCPToolsList(t *testing.T) {
 		"list_chats":      false,
 		"get_chat":        false,
 		"get_messages":    false,
+		"get_unread":      false,
 		"search_messages": false,
 		"search_contacts": false,
 		"wait_for_events": false,
@@ -39,6 +40,7 @@ func TestMCPToolsList(t *testing.T) {
 		"list_chats":      true,
 		"get_chat":        true,
 		"get_messages":    true,
+		"get_unread":      true,
 		"search_messages": true,
 		"search_contacts": true,
 		"wait_for_events": true,
@@ -244,6 +246,7 @@ func TestMCPGetMessagesPaginationAndFields(t *testing.T) {
 func TestMCPStructuredInputValidation(t *testing.T) {
 	session := newAuthedSession(t, nil)
 	assertToolError(t, callTool(t, session, "get_messages", nil), codeInvalidArgument)
+	assertToolError(t, callTool(t, session, "get_unread", nil), codeInvalidArgument)
 	assertToolError(t, callTool(t, session, "get_chat", map[string]any{}), codeInvalidArgument)
 }
 
