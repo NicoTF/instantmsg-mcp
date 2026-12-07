@@ -185,7 +185,7 @@ jobs:
           cache: true
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
       - name: Run selected 2026-07-28 MCP conformance scenarios
         run: go test -tags=conformance -count=1 -run TestMCPProtocolConformance -v ./internal/gateway
         env:

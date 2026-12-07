@@ -136,8 +136,9 @@ pubblicata.
    ```
 
 Per la modalità bot imposta `TELEGRAM_MODE=bot` e `TELEGRAM_BOT_TOKEN`; in
-modalità bot `history_fetch` è disabilitato e `get_messages` risponde
-`capability_unsupported`. Il comando `login` convalida il token del bot.
+modalità bot `history_fetch` è disabilitato e `get_messages`/`get_unread`
+rispondono `capability_unsupported`. Il comando `login` convalida il token del
+bot.
 
 Limiti e confini di M2:
 
@@ -281,6 +282,7 @@ identici per Telegram e WhatsApp: cambia solo cosa il connettore sa fare
 | `list_chats` | lettura | `account_id` obbligatorio; `query`, `kind`, `unread_only`, `limit` (1–100, default 50), `cursor` | chat, `next_cursor` |
 | `get_chat` | lettura | `chat_id` obbligatorio | dettagli della chat e partecipanti |
 | `get_messages` | lettura | `chat_id` obbligatorio; `limit`, `cursor`, `before`, `after` | messaggi, `next_cursor` |
+| `get_unread` | lettura | `account_id` obbligatorio | messaggi non letti raggruppati per chat, `sender_name` per i gruppi, `truncated`, `more_chats` |
 | `search_messages` | lettura | `query`; `language` (`auto`/`italian`/`simple`), `account_id`, `chat_id`, `sender_id`, `before`, `after`, `limit`, `cursor` | messaggi con `chat_title` e `score`, `next_cursor` |
 | `search_contacts` | lettura | `query`; `account_id`, `limit`, `cursor` | contatti con `score`, `next_cursor` |
 | `wait_for_events` | lettura | `cursor`, `account_id`, `types`, `limit`, `timeout_seconds` (0–25, default 25) | eventi, `next_cursor`, `timed_out` |
@@ -288,6 +290,15 @@ identici per Telegram e WhatsApp: cambia solo cosa il connettore sa fare
 | `send_message` | scrittura | `chat_id`, `text` obbligatori; `format` (`plain`/`markdown`, default markdown), `reply_to_id`, `idempotency_key` | `message_id`, `timestamp` |
 | `send_media` | scrittura | `chat_id`, `kind` (`image`/`audio`/`video`/`document`), `data` base64; `mime_type`, `file_name`, `caption`, `voice`, `reply_to_id`, `idempotency_key` | `message_id`, `timestamp`, `kind`, `size_bytes` |
 | `mark_read` | scrittura | `chat_id` obbligatorio; `up_to_message_id` | `acknowledged_at` |
+
+Il tool `get_unread` compone `list_chats` con `unread_only` e
+`get_messages`: restituisce fino a 100 chat con messaggi non letti e, per ogni
+chat, i messaggi più recenti in ordine cronologico, fino al contatore `unread`
+della chat (massimo 100). Reazioni, notifiche di sistema e messaggi eliminati
+sono esclusi. Nelle chat di gruppo ogni messaggio espone `sender_name`,
+risolto dai partecipanti; se il nome non è disponibile resta `sender_id`.
+`truncated` segnala che la chat ha più messaggi non letti di quelli
+restituiti, `more_chats` che ci sono altre chat non lette oltre la pagina.
 
 I cursori sono opachi e includono lo stato della query: quando si ripassa un
 cursore non serve ripetere i filtri. `before` e `after` accettano timestamp
