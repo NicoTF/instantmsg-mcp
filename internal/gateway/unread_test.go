@@ -103,8 +103,9 @@ func assertUnreadMessageIDs(t *testing.T, messages []unreadMessageView, want []s
 		t.Fatalf("messages = %d, want %d (%+v)", len(messages), len(want), messages)
 	}
 	for index, message := range messages {
-		if message.Message.ID != want[index] {
-			t.Fatalf("message %d id = %q, want %q", index, message.Message.ID, want[index])
+		wantID := want[index] //nolint:gosec // bounded by the length equality check above
+		if message.Message.ID != wantID {
+			t.Fatalf("message %d id = %q, want %q", index, message.Message.ID, wantID)
 		}
 		if message.Message.Direction != directionIncoming {
 			t.Fatalf("message %d direction = %q, want incoming", index, message.Message.Direction)
