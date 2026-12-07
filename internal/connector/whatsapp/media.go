@@ -271,7 +271,7 @@ func (s *Service) ListContacts(ctx context.Context, req *connectorv1.ListContact
 		if !IsUserJID(jid) || jid.IsEmpty() {
 			continue
 		}
-		displayName := firstNonEmpty(info.FullName, info.FirstName, info.PushName, info.BusinessName)
+		displayName := contactDisplayName(info)
 		contacts = append(contacts, &connectorv1.Contact{
 			Id:          ContactID(s.accountID, jid),
 			AccountId:   s.accountID,

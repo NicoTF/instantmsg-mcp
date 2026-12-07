@@ -52,6 +52,14 @@ type ListChatsOptions struct {
 	Cursor     string
 }
 
+// DirectChat is a mirrored direct chat with every JID alias that resolves to
+// it. Used to refresh titles from the contact store.
+type DirectChat struct {
+	NativeJID string
+	Title     string
+	Aliases   []string
+}
+
 type chatRow struct {
 	accountID     string
 	nativeJID     string
@@ -490,6 +498,41 @@ func (s *Store) ListChats(ctx context.Context, opts ListChatsOptions) ([]*connec
 		chats = append(chats, scanned[i].proto())
 	}
 	return chats, next, nil
+}
+
+// ListDirectChats returns every mirrored direct chat with its title and all
+// JID aliases that resolve to it.
+func (s *Store) ListDirectChats(ctx context.Context) ([]DirectChat, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.native_jid, c.title,
+		       COALESCE(
+		           array_agg(a.alias_jid ORDER BY a.alias_jid)
+		               FILTER (WHERE a.alias_jid IS NOT NULL),
+		           '{}'
+		       )
+		FROM whatsapp_chats c
+		LEFT JOIN whatsapp_chat_aliases a
+		  ON a.account_id = c.account_id AND a.chat_id = c.chat_id
+		WHERE c.account_id = $1 AND c.kind = 'direct'
+		GROUP BY c.chat_id, c.native_jid, c.title
+		ORDER BY c.native_jid`, s.accountID)
+	if err != nil {
+		return nil, fmt.Errorf("list direct chats: %w", err)
+	}
+	defer rows.Close()
+
+	chats := make([]DirectChat, 0)
+	for rows.Next() {
+		var chat DirectChat
+		if err := rows.Scan(&chat.NativeJID, &chat.Title, &chat.Aliases); err != nil {
+			return nil, fmt.Errorf("list direct chats: scan: %w", err)
+		}
+		chats = append(chats, chat)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list direct chats: iterate: %w", err)
+	}
+	return chats, nil
 }
 
 // GetChat returns one chat from the mirror.

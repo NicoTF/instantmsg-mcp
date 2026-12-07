@@ -210,10 +210,14 @@ di telefono sono mappati allo stesso contatto tramite la LID map di whatsmeow e
 la tabella degli alias, così una conversazione non si spezza in due.
 
 Il titolo di una chat diretta è il `display_name` del contatto (nome in rubrica,
-poi push name o nome business). Se il contatto non è noto si usa il nome
+poi push name o nome business). Il contatto viene cercato su entrambe le
+identità WhatsApp (`@lid` e numero di telefono), così il nome in rubrica vale
+anche per le conversazioni LID. Se il contatto non è noto si usa il nome
 riportato dall'import dello storico o il push name dell'ultimo messaggio
 ricevuto; i messaggi inviati non cambiano il titolo, perché il loro push name è
-quello dell'account.
+quello dell'account. All'avvio il connettore riallinea i titoli delle chat
+dirette già presenti e li aggiorna quando il telefono invia una modifica a
+contatti, push name o nome business.
 
 Il contatore `unread` del mirror segue lo stato di lettura degli altri
 dispositivi dell'account:

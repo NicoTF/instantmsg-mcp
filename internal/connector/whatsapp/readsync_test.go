@@ -335,3 +335,157 @@ func TestUnreadOnlyHistoryLastMsgTimestamp(t *testing.T) {
 	apply(waHistorySync.HistorySync_FULL, ts*1000, true, 1)
 	apply(waHistorySync.HistorySync_FULL, ts*1000, false, 0)
 }
+
+func TestDirectChatTitleResolvesLIDHistory(t *testing.T) {
+	st, n := setupReadSync(t)
+	ctx := context.Background()
+	phone := testJID(t, "393331234567@s.whatsapp.net")
+	lid := testJID(t, "123456789@lid")
+	n.setLIDResolver(fakeLIDs{lid.String(): phone})
+	n.setContacts(fakeContacts{phone: {Found: true, FullName: "Alice Saved"}})
+	n.setWebParser(func(types.JID, *waWeb.WebMessageInfo) (*events.Message, error) { return nil, nil })
+
+	if err := n.handleHistorySync(ctx, &waHistorySync.HistorySync{
+		SyncType: waHistorySync.HistorySync_INITIAL_BOOTSTRAP.Enum(),
+		Conversations: []*waHistorySync.Conversation{{
+			ID:          proto.String(lid.String()),
+			PnJID:       proto.String(phone.String()),
+			DisplayName: proto.String("Alice Push"),
+		}},
+	}); err != nil {
+		t.Fatalf("handleHistorySync: %v", err)
+	}
+
+	chatID := wastore.ChatID(readAccount, phone.String())
+	if got := readTitle(t, st, chatID); got != "Alice Saved" {
+		t.Fatalf("title = %q, want saved contact name", got)
+	}
+	nativeJID, found, err := st.ResolveChatJID(ctx, []string{lid.String(), phone.String()}, phone.String())
+	if err != nil || !found || nativeJID != phone.String() {
+		t.Fatalf("ResolveChatJID = %q, %v, %v; want %v", nativeJID, found, err, phone)
+	}
+}
+
+func TestContactUpdateRetitlesDirectChat(t *testing.T) {
+	st, n := setupReadSync(t)
+	ctx := context.Background()
+	carol := testJID(t, "393339999999@s.whatsapp.net")
+	n.setWebParser(func(types.JID, *waWeb.WebMessageInfo) (*events.Message, error) { return nil, nil })
+
+	incoming := liveMessage(t, carol, carol, "I1", readBase, false, textMessage("hi"))
+	incoming.Info.PushName = "Carol Push"
+	if err := n.handleMessage(ctx, incoming); err != nil {
+		t.Fatalf("handleMessage: %v", err)
+	}
+	chatID := wastore.ChatID(readAccount, carol.String())
+	if got := readTitle(t, st, chatID); got != "Carol Push" {
+		t.Fatalf("initial title = %q", got)
+	}
+
+	n.setContacts(fakeContacts{carol: {Found: true, FullName: "Carol Saved"}})
+	if err := n.handleContact(ctx, carol, types.EmptyJID); err != nil {
+		t.Fatalf("handleContact: %v", err)
+	}
+	if got := readTitle(t, st, chatID); got != "Carol Saved" {
+		t.Fatalf("updated title = %q, want saved contact name", got)
+	}
+}
+
+func TestRetitleDirectChats(t *testing.T) {
+	st, n := setupReadSync(t)
+	ctx := context.Background()
+	alice := testJID(t, "393331234567@s.whatsapp.net")
+	aliceLID := testJID(t, "123456789@lid")
+	bob := testJID(t, "393337654321@s.whatsapp.net")
+	group := testJID(t, "120363000000000000@g.us")
+	n.setLIDResolver(fakeLIDs{aliceLID.String(): alice})
+	n.setContacts(fakeContacts{
+		alice:    {Found: true, FullName: "Alice Saved"},
+		aliceLID: {Found: true, FullName: "Alice Saved"},
+		bob:      {Found: true, FullName: "Bob Saved"},
+	})
+
+	if _, err := st.EnsureChat(ctx, wastore.ChatSeed{
+		NativeJID: alice.String(),
+		Kind:      connectorv1.ChatKind_CHAT_KIND_DIRECT,
+		Title:     "Alice Push",
+		Aliases:   []string{aliceLID.String()},
+	}); err != nil {
+		t.Fatalf("seed alice: %v", err)
+	}
+	if _, err := st.EnsureChat(ctx, wastore.ChatSeed{
+		NativeJID: bob.String(),
+		Kind:      connectorv1.ChatKind_CHAT_KIND_DIRECT,
+		Title:     "Bob Push",
+	}); err != nil {
+		t.Fatalf("seed bob: %v", err)
+	}
+	if _, err := st.EnsureChat(ctx, wastore.ChatSeed{
+		NativeJID: group.String(),
+		Kind:      connectorv1.ChatKind_CHAT_KIND_GROUP,
+		Title:     "Team",
+	}); err != nil {
+		t.Fatalf("seed group: %v", err)
+	}
+
+	directChats, err := st.ListDirectChats(ctx)
+	if err != nil {
+		t.Fatalf("ListDirectChats: %v", err)
+	}
+	if len(directChats) != 2 {
+		t.Fatalf("direct chats = %v", directChats)
+	}
+
+	updated, err := n.retitleDirectChats(ctx)
+	if err != nil {
+		t.Fatalf("retitleDirectChats: %v", err)
+	}
+	if updated != 2 {
+		t.Fatalf("updated = %d, want 2", updated)
+	}
+	if got := readTitle(t, st, wastore.ChatID(readAccount, alice.String())); got != "Alice Saved" {
+		t.Fatalf("alice title = %q", got)
+	}
+	if got := readTitle(t, st, wastore.ChatID(readAccount, bob.String())); got != "Bob Saved" {
+		t.Fatalf("bob title = %q", got)
+	}
+	if got := readTitle(t, st, wastore.ChatID(readAccount, group.String())); got != "Team" {
+		t.Fatalf("group title = %q", got)
+	}
+
+	updated, err = n.retitleDirectChats(ctx)
+	if err != nil {
+		t.Fatalf("retitleDirectChats second run: %v", err)
+	}
+	if updated != 0 {
+		t.Fatalf("second run updated = %d, want 0", updated)
+	}
+}
+
+func TestContactUpdateRetitlesLIDDirectChat(t *testing.T) {
+	st, n := setupReadSync(t)
+	ctx := context.Background()
+	phone := testJID(t, "393331234567@s.whatsapp.net")
+	lid := testJID(t, "123456789@lid")
+	n.setLIDResolver(fakeLIDs{lid.String(): phone})
+	n.setWebParser(func(types.JID, *waWeb.WebMessageInfo) (*events.Message, error) { return nil, nil })
+
+	incoming := liveMessage(t, phone, phone, "I1", readBase, false, textMessage("hi"))
+	incoming.Info.PushName = "Alice Push"
+	if err := n.handleMessage(ctx, incoming); err != nil {
+		t.Fatalf("handleMessage: %v", err)
+	}
+	chatID := wastore.ChatID(readAccount, phone.String())
+	if got := readTitle(t, st, chatID); got != "Alice Push" {
+		t.Fatalf("initial title = %q", got)
+	}
+
+	// The app state contact event can arrive keyed by the LID only.
+	n.setContacts(fakeContacts{lid: {Found: true, FullName: "Alice Saved"}})
+	if err := n.handleContact(ctx, lid, types.EmptyJID); err != nil {
+		t.Fatalf("handleContact: %v", err)
+	}
+	if got := readTitle(t, st, chatID); got != "Alice Saved" {
+		t.Fatalf("updated title = %q, want saved contact name", got)
+	}
+}

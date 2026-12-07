@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	wmstore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
@@ -30,6 +31,7 @@ var ErrNotPaired = errors.New("no paired WhatsApp device; run \"msgmcp pair\" fi
 const (
 	statusTransitionTimeout = 5 * time.Second
 	unreadReconcileTimeout  = 30 * time.Second
+	titleBackfillTimeout    = 60 * time.Second
 	historyImportWorkers    = 2
 )
 
@@ -58,6 +60,7 @@ type Runtime struct {
 	eventCancel context.CancelFunc
 	exit        chan error
 	exitOnce    sync.Once
+	backfill    sync.Once
 	historySem  chan struct{}
 	banTimer    *time.Timer
 
@@ -140,7 +143,26 @@ func (r *Runtime) Start(ctx context.Context) error {
 		r.logger.Warn("whatsapp connection not established yet; retrying in background",
 			"account_id", r.cfg.AccountID)
 	}
+	go r.retitleChats()
 	return nil
+}
+
+// retitleChats refreshes direct chat titles from the contact store after the
+// connector starts, so chats imported before a name was known are corrected
+// without waiting for new messages.
+func (r *Runtime) retitleChats() {
+	ctx, cancel := context.WithTimeout(r.eventCtx, titleBackfillTimeout)
+	defer cancel()
+	updated, err := r.normalizer.retitleDirectChats(ctx)
+	if err != nil {
+		r.logger.Warn("whatsapp direct chat title backfill failed",
+			"account_id", r.cfg.AccountID, "error", err)
+		return
+	}
+	if updated > 0 {
+		r.logger.Info("whatsapp direct chat titles refreshed",
+			"account_id", r.cfg.AccountID, "chats", updated)
+	}
 }
 
 // reconcileUnread lowers unread counters left stale while read receipts from
@@ -211,6 +233,24 @@ func (r *Runtime) handleEvent(raw any) {
 		r.runNormalizer("archive", func() error { return r.normalizer.handleArchive(ctx, evt) })
 	case *events.Mute:
 		r.runNormalizer("mute", func() error { return r.normalizer.handleMute(ctx, evt) })
+	case *events.Contact:
+		r.runNormalizer("contact", func() error {
+			return r.normalizer.handleContact(ctx, evt.JID, types.EmptyJID)
+		})
+	case *events.PushName:
+		r.runNormalizer("push name", func() error {
+			return r.normalizer.handleContact(ctx, evt.JID, evt.JIDAlt)
+		})
+	case *events.BusinessName:
+		r.runNormalizer("business name", func() error {
+			return r.normalizer.handleContact(ctx, evt.JID, types.EmptyJID)
+		})
+	case *events.AppStateSyncComplete:
+		// A full sync mass-inserts contact names without dispatching one
+		// Contact event per contact, so refresh titles once it completes.
+		if evt.Name == appstate.WAPatchCriticalUnblockLow {
+			r.backfill.Do(func() { go r.retitleChats() })
+		}
 	case *events.HistorySync:
 		r.historySeen.Add(1)
 		r.historyDone.Store(int64(evt.Data.GetProgress()))

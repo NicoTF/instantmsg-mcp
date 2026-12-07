@@ -465,7 +465,7 @@ func (s *Service) contact(ctx context.Context, jid types.JID) *connectorv1.Conta
 	if err != nil {
 		return contact
 	}
-	contact.DisplayName = firstNonEmpty(info.FullName, info.FirstName, info.PushName, info.BusinessName)
+	contact.DisplayName = contactDisplayName(info)
 	contact.IsSaved = info.Found && contact.DisplayName != ""
 	return contact
 }

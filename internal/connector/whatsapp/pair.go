@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"rsc.io/qr"
 
@@ -127,6 +128,18 @@ func Pair(ctx context.Context, cfg Config, st *wastore.Store, opts PairOptions, 
 			_ = normalizer.handleGroupInfo(ctx, event)
 		case *events.JoinedGroup:
 			_ = normalizer.handleJoinedGroup(ctx, &event.GroupInfo)
+		case *events.Contact:
+			if err := normalizer.handleContact(ctx, event.JID, types.EmptyJID); err != nil {
+				logger.Warn("whatsapp pairing contact update failed", "error", err)
+			}
+		case *events.PushName:
+			if err := normalizer.handleContact(ctx, event.JID, event.JIDAlt); err != nil {
+				logger.Warn("whatsapp pairing push name update failed", "error", err)
+			}
+		case *events.BusinessName:
+			if err := normalizer.handleContact(ctx, event.JID, types.EmptyJID); err != nil {
+				logger.Warn("whatsapp pairing business name update failed", "error", err)
+			}
 		case *events.HistorySync:
 			if event.Data != nil {
 				stats.record(event.Data.GetProgress())

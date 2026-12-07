@@ -646,3 +646,42 @@ func TestReconcileRetainedDirectRead(t *testing.T) {
 	})
 	check(1, 0)
 }
+
+func TestListDirectChats(t *testing.T) {
+	_, st := setup(t)
+	ctx := context.Background()
+
+	if _, err := st.EnsureChat(ctx, wastore.ChatSeed{
+		NativeJID: aliceJID,
+		Kind:      connectorv1.ChatKind_CHAT_KIND_DIRECT,
+		Title:     "Alice",
+		Aliases:   []string{aliceLID},
+	}); err != nil {
+		t.Fatalf("EnsureChat alice: %v", err)
+	}
+	if _, err := st.EnsureChat(ctx, wastore.ChatSeed{
+		NativeJID: groupJID,
+		Kind:      connectorv1.ChatKind_CHAT_KIND_GROUP,
+		Title:     "Team",
+	}); err != nil {
+		t.Fatalf("EnsureChat group: %v", err)
+	}
+
+	chats, err := st.ListDirectChats(ctx)
+	if err != nil {
+		t.Fatalf("ListDirectChats: %v", err)
+	}
+	if len(chats) != 1 || chats[0].NativeJID != aliceJID || chats[0].Title != "Alice" {
+		t.Fatalf("direct chats = %+v", chats)
+	}
+	if len(chats[0].Aliases) != 2 {
+		t.Fatalf("aliases = %v", chats[0].Aliases)
+	}
+	aliases := make(map[string]bool, 2)
+	for _, alias := range chats[0].Aliases {
+		aliases[alias] = true
+	}
+	if !aliases[aliceJID] || !aliases[aliceLID] {
+		t.Fatalf("aliases = %v", chats[0].Aliases)
+	}
+}

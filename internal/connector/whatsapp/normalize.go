@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -19,10 +20,11 @@ import (
 	"github.com/NicoTF/instantmsg-mcp/internal/connector/whatsapp/store"
 )
 
-// lidResolver maps Linked IDs to phone-number JIDs. *sqlstore.CachedLIDMap
-// implements it.
+// lidResolver maps Linked IDs to phone-number JIDs and back.
+// *sqlstore.CachedLIDMap implements it.
 type lidResolver interface {
 	GetPNForLID(ctx context.Context, lid types.JID) (types.JID, error)
+	GetLIDForPN(ctx context.Context, pn types.JID) (types.JID, error)
 }
 
 // contactLookup reads the whatsmeow contact store. It may be nil in tests.
@@ -100,14 +102,19 @@ func (n *normalizer) ingestEvent(ctx context.Context, evt *events.Message, histo
 		LastMessageAt: timestamp,
 		UnreadDelta:   delta,
 	}
-	if kind == connectorv1.ChatKind_CHAT_KIND_DIRECT {
+	if kind == connectorv1.ChatKind_CHAT_KIND_DIRECT && !history {
 		// The push name belongs to the sender: on outgoing messages it is the
-		// account's own name, and history imports already titled the chat.
+		// account's own name. History imports title the chat from the
+		// conversation seed before replaying messages.
 		pushName := ""
-		if !history && !evt.Info.IsFromMe {
+		if !evt.Info.IsFromMe {
 			pushName = evt.Info.PushName
 		}
-		seed.Title = n.contactName(ctx, evt.Info.Chat, pushName)
+		jids := []types.JID{evt.Info.Chat, chatAlt}
+		if !evt.Info.IsFromMe {
+			jids = append(jids, evt.Info.Sender, evt.Info.SenderAlt)
+		}
+		seed.Title = n.directChatTitle(ctx, jids, pushName)
 	}
 
 	senderID := ""
@@ -355,7 +362,8 @@ func (n *normalizer) handleHistorySync(ctx context.Context, data *waHistorySync.
 			Aliases:   allAliases,
 		}
 		if kind == connectorv1.ChatKind_CHAT_KIND_DIRECT {
-			seed.Title = n.contactName(ctx, preferred,
+			identities := parseUserJIDs(append([]string{chatJID.String(), preferred.String()}, allAliases...)...)
+			seed.Title = n.directChatTitle(ctx, identities,
 				firstNonEmpty(conversation.GetDisplayName(), conversation.GetName()))
 		}
 		if conversation.UnreadCount != nil || conversation.GetMarkedAsUnread() {
@@ -400,6 +408,71 @@ func (n *normalizer) handleHistorySync(ctx context.Context, data *waHistorySync.
 		"messages", imported,
 	)
 	return nil
+}
+
+// handleContact re-titles the mirrored direct chat after a contact, push-name
+// or business-name change from another device.
+func (n *normalizer) handleContact(ctx context.Context, jid, alt types.JID) error {
+	if jid.IsEmpty() || jid.Server == types.BroadcastServer || jid.Server == types.GroupServer ||
+		jid.Server == types.NewsletterServer {
+		return nil
+	}
+	candidates, preferred := n.chatCandidates(ctx, jid, alt)
+	nativeJID, found, err := n.store.ResolveChatJID(ctx, candidates, preferred.String())
+	if err != nil || !found {
+		return err
+	}
+	chat, chatNativeJID, err := n.store.GetChat(ctx, store.ChatID(n.accountID, nativeJID))
+	if err != nil {
+		if errors.Is(err, store.ErrChatNotFound) {
+			return nil
+		}
+		return err
+	}
+	identities := parseUserJIDs(append(candidates, chatNativeJID)...)
+	title := n.directChatTitle(ctx, identities, "")
+	if title == "" || chat.GetTitle() == title {
+		return nil
+	}
+	_, err = n.store.EnsureChat(ctx, store.ChatSeed{
+		NativeJID: nativeJID,
+		Kind:      connectorv1.ChatKind_CHAT_KIND_DIRECT,
+		Title:     title,
+		Aliases:   candidates,
+	})
+	return err
+}
+
+// retitleDirectChats refreshes the title of every mirrored direct chat from the
+// contact store. It is safe to run on every connector start: unchanged titles
+// do not emit events.
+func (n *normalizer) retitleDirectChats(ctx context.Context) (int, error) {
+	chats, err := n.store.ListDirectChats(ctx)
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, chat := range chats {
+		if ctx.Err() != nil {
+			return updated, ctx.Err()
+		}
+		identities := parseUserJIDs(append([]string{chat.NativeJID}, chat.Aliases...)...)
+		title := n.directChatTitle(ctx, identities, "")
+		if title == "" || title == chat.Title {
+			continue
+		}
+		if _, err := n.store.EnsureChat(ctx, store.ChatSeed{
+			NativeJID: chat.NativeJID,
+			Kind:      connectorv1.ChatKind_CHAT_KIND_DIRECT,
+			Title:     title,
+			Aliases:   chat.Aliases,
+		}); err != nil {
+			n.logger.Warn("whatsapp chat title backfill failed", "chat", chat.NativeJID, "error", err)
+			continue
+		}
+		updated++
+	}
+	return updated, nil
 }
 
 // carriesUnreadSnapshot reports whether a history sync type reports the
@@ -469,6 +542,10 @@ func (n *normalizer) chatCandidates(ctx context.Context, jid, alt types.JID) ([]
 		if alt != jid {
 			candidates = append(candidates, alt.String())
 		}
+	case IsUserJID(jid):
+		if lid := n.lidFor(ctx, jid); !lid.IsEmpty() {
+			candidates = append(candidates, lid.String())
+		}
 	}
 	return candidates, preferred
 }
@@ -501,25 +578,118 @@ func (n *normalizer) phoneFor(ctx context.Context, lid types.JID) types.JID {
 	return phone
 }
 
-func (n *normalizer) contactName(ctx context.Context, jid types.JID, fallback string) string {
-	if n.contacts != nil && !jid.IsEmpty() {
-		candidates := []types.JID{jid}
-		if IsLID(jid) {
-			if phone := n.phoneFor(ctx, jid); !phone.IsEmpty() {
-				candidates = append(candidates, phone)
-			}
+func (n *normalizer) lidFor(ctx context.Context, pn types.JID) types.JID {
+	if n.lids == nil || pn.IsEmpty() || IsLID(pn) || !IsUserJID(pn) {
+		return types.EmptyJID
+	}
+	lid, err := n.lids.GetLIDForPN(ctx, pn)
+	if err != nil || lid.IsEmpty() || !IsLID(lid) {
+		return types.EmptyJID
+	}
+	return lid
+}
+
+// contactDisplayName returns the display name of contact info with the same
+// precedence as the Contact.display_name exposed by ListContacts.
+func contactDisplayName(info types.ContactInfo) string {
+	name, _ := contactNameRank(info)
+	return name
+}
+
+// contactNameRank returns the contact name and a rank that prefers names from
+// the address book over profile and business names.
+func contactNameRank(info types.ContactInfo) (string, int) {
+	switch {
+	case strings.TrimSpace(info.FullName) != "":
+		return strings.TrimSpace(info.FullName), 3
+	case strings.TrimSpace(info.FirstName) != "":
+		return strings.TrimSpace(info.FirstName), 3
+	case strings.TrimSpace(info.PushName) != "":
+		return strings.TrimSpace(info.PushName), 2
+	case strings.TrimSpace(info.BusinessName) != "":
+		return strings.TrimSpace(info.BusinessName), 1
+	default:
+		return "", 0
+	}
+}
+
+// identityJIDs expands every user JID with its LID or phone-number alternate,
+// so contact lookups work regardless of which identity WhatsApp reports.
+func (n *normalizer) identityJIDs(ctx context.Context, jids ...types.JID) []types.JID {
+	seen := make(map[string]struct{}, len(jids)*2)
+	identities := make([]types.JID, 0, len(jids)*2)
+	add := func(jid types.JID) {
+		if jid.IsEmpty() || !IsUserJID(jid) {
+			return
 		}
-		for _, candidate := range candidates {
-			info, err := n.contacts.GetContact(ctx, candidate)
-			if err != nil || !info.Found {
-				continue
-			}
-			if name := firstNonEmpty(info.FullName, info.FirstName, info.PushName, info.BusinessName); name != "" {
-				return name
-			}
+		key := jid.String()
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		identities = append(identities, jid)
+	}
+	for _, jid := range jids {
+		add(jid)
+	}
+	for index := 0; index < len(identities); index++ {
+		jid := identities[index]
+		if IsLID(jid) {
+			add(n.phoneFor(ctx, jid))
+			continue
+		}
+		add(n.lidFor(ctx, jid))
+	}
+	return identities
+}
+
+// resolvedContactName returns the best display name across every identity of a
+// contact. Saved names win over push and business names; ties keep the earliest
+// identity, which is the chat's preferred address.
+func (n *normalizer) resolvedContactName(ctx context.Context, jids ...types.JID) string {
+	if n.contacts == nil {
+		return ""
+	}
+	bestName := ""
+	bestRank := 0
+	for _, jid := range n.identityJIDs(ctx, jids...) {
+		info, err := n.contacts.GetContact(ctx, jid)
+		if err != nil || !info.Found {
+			continue
+		}
+		name, rank := contactNameRank(info)
+		if rank > bestRank {
+			bestName, bestRank = name, rank
 		}
 	}
+	return bestName
+}
+
+// directChatTitle resolves a direct chat title from the contact store and
+// falls back to the platform-provided name.
+func (n *normalizer) directChatTitle(ctx context.Context, jids []types.JID, fallback string) string {
+	if name := n.resolvedContactName(ctx, jids...); name != "" {
+		return name
+	}
 	return strings.TrimSpace(fallback)
+}
+
+func parseUserJIDs(values ...string) []types.JID {
+	jids := make([]types.JID, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, raw := range values {
+		jid, err := types.ParseJID(raw)
+		if err != nil || jid.IsEmpty() || !IsUserJID(jid) {
+			continue
+		}
+		key := jid.String()
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		jids = append(jids, jid)
+	}
+	return jids
 }
 
 // mediaRef builds the lazy media reference of a message. Bytes arrive in M4.
@@ -591,8 +761,12 @@ func directionFor(fromMe bool) connectorv1.Direction {
 }
 
 func conversationAliases(conversation *waHistorySync.Conversation, chatJID types.JID) []string {
-	aliases := make([]string, 0, 2)
-	for _, raw := range []string{conversation.GetNewJID(), conversation.GetOldJID()} {
+	aliases := make([]string, 0, 4)
+	rawJIDs := []string{conversation.GetNewJID(), conversation.GetOldJID()}
+	if IsUserJID(chatJID) {
+		rawJIDs = append(rawJIDs, conversation.GetPnJID(), conversation.GetLidJID())
+	}
+	for _, raw := range rawJIDs {
 		jid, err := types.ParseJID(raw)
 		if err != nil || jid.IsEmpty() || jid == chatJID {
 			continue
