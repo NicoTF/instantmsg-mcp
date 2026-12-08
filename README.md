@@ -147,6 +147,10 @@ Limiti e confini di M2:
 - `mention_ids` non è ancora supportato: le menzioni Markdown
   `tg://user?id=...` funzionano come entità normali;
 - le chat archiviate non compaiono in `list_chats`;
+- le chat silenziate (`muted`) non compaiono filtrando `list_chats` con
+  `unread_only`, anche se il contatore `unread` è maggiore di zero; senza il
+  filtro restano visibili con `muted: true`, e di conseguenza `get_unread` non
+  le include;
 - l'ingester del gateway consuma `StreamEvents`/`AckEvents` da M4, quindi i
   messaggi inviati compaiono anche in ricerca e `wait_for_events`;
 - una sessione Telegram vale come accesso completo all'account: proteggi
