@@ -594,7 +594,10 @@ func matchesChatFilters(chat *connectorv1.Chat, query string, kind connectorv1.C
 	if kind != connectorv1.ChatKind_CHAT_KIND_UNSPECIFIED && chat.GetKind() != kind {
 		return false
 	}
-	if unreadOnly && chat.GetUnread() <= 0 {
+	// Muted chats still carry an unread counter from Telegram, but they are
+	// excluded from the unread filter (and therefore from get_unread) because
+	// the account silenced them.
+	if unreadOnly && (chat.GetUnread() <= 0 || chat.GetMuted()) {
 		return false
 	}
 	return true
